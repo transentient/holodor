@@ -44,6 +44,19 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # nothing to do here. Quiet exit (this runs from autostart on every desktop session).
 have kscreen-doctor || exit 0
 
+case "${ROTATE}" in
+  left)     WANT_TRANSFORM="Rotated90" ;;
+  right)    WANT_TRANSFORM="Rotated270" ;;
+  inverted) WANT_TRANSFORM="Rotated180" ;;
+  *)        WANT_TRANSFORM="Normal" ;;
+esac
+CFG="${XDG_CONFIG_HOME:-${HOME:-/home/deck}/.config}"
+if [ -s "${CFG}/kwinoutputconfig.json" ] && \
+   grep -qs "\"transform\"[[:space:]]*:[[:space:]]*\"${WANT_TRANSFORM}\"" "${CFG}/kwinoutputconfig.json" && \
+   grep -qs "\"scale\"[[:space:]]*:[[:space:]]*${SCALE}" "${CFG}/kwinoutputconfig.json"; then
+  exit 0
+fi
+
 log() { echo "pocknix-desktop-rotate: $*" >&2; }
 
 # kscreen kded can take a moment after login to register outputs over D-Bus. Poll briefly.

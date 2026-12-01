@@ -2,11 +2,11 @@
 # Retroid Pocket 6 (+TOP-DPAD), AYN Odin 2 / Mini / Portal.
 pkgname=holodor-bsp-sm8550
 pkgver=0.2.0
-pkgrel=5
-pkgdesc="pocknix board support: SM8550 family (RP Nova, RP6, Odin 2 family) — runtime board dispatch, input map, suspend quirks, audio UCM & topology"
+pkgrel=19   # 19 (2026-12-01): 002-audio-quiesce (pre/post): pass --no-block to systemctl stop pocknix-audio-unpark.service so systemd-sleep never blocks behind an active suspend.target transaction. 18 (2026-11-16): 002-audio-quiesce (pre): load pocknix_sleep_null without binding sink_properties=device.id to Built-in Audio so node creation at 100% volume never triggers OnAudioDeviceVolumeChanged / Steam's #1a9fff VolumePopin bar at (top:8px, left:8px) across sleep/wake. / 16 (2026-11-14): 002-audio-quiesce + pocknix-audio-unpark: switch from runuser PAM to setpriv and unpark synchronously during post/002-audio-quiesce before PrepareForSleep(false) fires so pocknix_sleep_null never unloads mid-way through Steam's wake system sound. / 15 (2026-11-14): pocknix-audio-unpark: collapse 9 sequential runuser PAM invocations (~1.4 s overhead) into a single deck shell with a 120 ms post-suspend settle so speakers un-suspend within ~0.3-0.4 s of screen wake. / 14 (2026-11-13): 002-audio-quiesce: move post-wake unpark into /usr/lib/pocknix/pocknix-audio-unpark (avoiding systemd-run ExecStart ${...} expansion), stop calling pactl move-sink-input (avoiding WirePlumber stream-properties pins to pocknix_sleep_null), bind pocknix_sleep_null to the sound card's device.id so Steam hides it from Output Device, and hold hardware sinks suspended until pocknix-audio-unpark runs. / 13 (2026-11-13): 002-audio-quiesce: hold pocknix_sleep_null in transient unit (pocknix-audio-unpark) until systemd-suspend finishes + 750 ms.
+pkgdesc="Holodor board support: SM8550 family (RP Nova, RP6, Odin 2 family) — runtime board dispatch, input map, suspend quirks, audio UCM & topology"
 arch=('any')
 url="https://github.com/transentient/holodor"
-license=('GPL2')
+license=('GPL-2.0-only' 'BSD-3-Clause' 'custom:Proprietary')
 depends=('holodor-bsp-common' 'libpulse')
 install=pocknix-bsp-sm8550.install
 options=('!strip' '!debug')
@@ -19,15 +19,16 @@ source=('device.conf'
         '01-rsinput-controller.yaml' 'sm8550-gamepad.yaml'
         'AYN-Odin2.conf' 'SM8550-RetroidPocket-I2S.conf' 'HiFi.conf'
         'SM8550-RetroidPocket-I2S-tplg.bin'
+        'aw883xx_acf_rpnova.bin'
         '10-pocknix-deeponly.conf' '30-pocknix-cpuidle.conf'
         '50-no-sink-suspend.conf' '52-pocknix-default-volume.conf'
         '99-wcd938x-nosleep.rules'
-        'audio-quiesce-pre' 'audio-quiesce-post'
+        'audio-quiesce-pre' 'audio-quiesce-post' 'pocknix-audio-unpark'
         'kernel-cmdline'
         'pocknix-stick-leds' 'pocknix-stick-ledsd' 'pocknix-stick-leds.service'
         '50-holodor-ip-stub.yaml'
         'pocknix-input-calibration' 'pocknix-input-calibration.service')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 "${srcdir}/device.conf" "${pkgdir}/usr/lib/pocknix/device.conf"
@@ -61,6 +62,8 @@ package() {
 
   install -Dm644 "${srcdir}/SM8550-RetroidPocket-I2S-tplg.bin" \
     "${pkgdir}/usr/lib/firmware/qcom/sm8550/SM8550-RetroidPocket-I2S-tplg.bin"
+  install -Dm644 "${srcdir}/aw883xx_acf_rpnova.bin" \
+    "${pkgdir}/usr/lib/firmware/qcom/sm8550/retroid/rpnova/aw883xx_acf.bin"
 
   install -Dm755 "${srcdir}/pocknix-stick-leds" \
     "${pkgdir}/usr/local/bin/pocknix-stick-leds"
@@ -87,4 +90,13 @@ package() {
     "${pkgdir}/usr/lib/pocknix/sleep.d/pre/002-audio-quiesce"
   install -Dm755 "${srcdir}/audio-quiesce-post" \
     "${pkgdir}/usr/lib/pocknix/sleep.d/post/002-audio-quiesce"
+  install -Dm755 "${srcdir}/pocknix-audio-unpark" \
+    "${pkgdir}/usr/lib/pocknix/pocknix-audio-unpark"
+  install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
+  cat > "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.firmware" <<'EOF'
+Board scripts and configurations in holodor-bsp-sm8550 are licensed under GPL-2.0-only.
+ALSA UCM configurations are adapted from alsa-ucm-conf / ROCKNIX (BSD-3-Clause).
+Bundled audio topology and amplifier calibration binaries (SM8550-RetroidPocket-I2S-tplg.bin,
+aw883xx_acf_rpnova.bin) are redistributable hardware firmware for Qualcomm SM8550 / Retroid Pocket.
+EOF
 }

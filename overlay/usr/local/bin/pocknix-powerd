@@ -34,7 +34,7 @@
 #
 # Robustness rules inherited from pocknix-volumed: match devices by CAPABILITY (never by
 # name), never exit, drop erroring fds immediately and rescan, bound every subprocess.
-import os, re, sys, time, select, subprocess
+import glob, os, re, sys, time, select, signal, subprocess
 try:
     from evdev import InputDevice, list_devices, ecodes
 except ImportError:
@@ -58,8 +58,16 @@ BRIGHTNESS_GLOB    = "/sys/class/backlight/*/brightness"
 # Steam's own dim logic re-dims on idle later; a deliberate user brightness this low is
 # assumed not to exist (Steam's slider floor sits above it).
 DIM_FLOOR_FRAC     = 0.06  # below this fraction of max_brightness = "looks off"
+IDLE_DIM_FRAC      = 0.08  # OLED idle burn-in dim level (8% of max_brightness)
 RESTORE_FRAC       = 0.35  # what a display-wake press / resume restores to
 GRACE_UNIT         = "pocknix-wake-grace.service"  # bsp-common wake-grace inhibitor
+OLED_IDLE_FILE     = "/var/lib/pocknix/oled-idle-mode"
+OLED_IDLE_MODES    = {
+    "default":    (180, 300),   # 3m dim, 5m screen off
+    "aggressive": (60, 120),    # 1m dim, 2m screen off
+    "relaxed":    (300, 600),   # 5m dim, 10m screen off
+    "off":        (0, 0),       # disabled
+}
 
 # Per-event journal chatter (suspend/resume/screen-off lines) is off by default; set
 # Environment=POCKNIX_POWERD_DEBUG=1 on the unit to get it back. Device-discovery and
@@ -106,14 +114,38 @@ def looks_off():
     st = brightness_state()
     return st is not None and st[0] < st[1] * DIM_FLOOR_FRAC
 
-def restore_brightness(reason):
+def clamp_saved_backlight(mx, target):
+    import glob
+    for p in glob.glob("/var/lib/systemd/backlight/*"):
+        try:
+            val = int(open(p).read().strip())
+            if val < mx * DIM_FLOOR_FRAC:
+                with open(p, "w") as f:
+                    f.write(f"{target}\n")
+        except (OSError, ValueError):
+            continue
+
+def restore_brightness(reason, target_val=None):
+    import glob
+    for p in glob.glob(BACKLIGHT_GLOB):
+        try:
+            if int(open(p).read().strip()) != 0:
+                with open(p, "w") as f:
+                    f.write("0")
+        except (OSError, ValueError):
+            continue
     st = brightness_state()
     if st is None:
         return
     cur, mx, path = st
-    if cur >= mx * DIM_FLOOR_FRAC:
+    floor_target = int(mx * RESTORE_FRAC)
+    target = max(floor_target, int(target_val)) if target_val is not None else floor_target
+    target = min(mx, target)
+    clamp_saved_backlight(mx, target)
+    if target_val is None and cur >= mx * DIM_FLOOR_FRAC:
         return
-    target = int(mx * RESTORE_FRAC)
+    if cur == target:
+        return
     try:
         # close inside the try: sysfs reports the error at flush/close (EINVAL while the
         # panel is off, e.g. a docked wake with the internal display disabled), and an
@@ -123,6 +155,58 @@ def restore_brightness(reason):
         print(f"pocknix-powerd: {reason}: brightness {cur} -> {target} (of {mx})", flush=True)
     except OSError as e:
         print(f"pocknix-powerd: {reason}: brightness restore {cur} -> {target} refused ({e.strerror}); panel off?", flush=True)
+
+def oled_idle_timers():
+    try:
+        mode = open(OLED_IDLE_FILE).read().strip()
+    except OSError:
+        mode = "default"
+    return OLED_IDLE_MODES.get(mode, OLED_IDLE_MODES["default"])
+
+def set_panel_dim(dim_frac=IDLE_DIM_FRAC):
+    st = brightness_state()
+    if st is None:
+        return None
+    cur, mx, path = st
+    target = max(1, int(mx * dim_frac))
+    saved = cur if cur > target else int(mx * RESTORE_FRAC)
+    if cur > target:
+        try:
+            with open(path, "w") as f:
+                f.write(str(target))
+            dbg(f"oled-idle: dimmed brightness {cur} -> {target} (of {mx})")
+        except OSError:
+            pass
+    return saved
+
+def set_panel_off():
+    import glob
+    st = brightness_state()
+    if st is not None:
+        cur, mx, path = st
+        if cur > 0:
+            try:
+                with open(path, "w") as f:
+                    f.write("0")
+            except OSError:
+                pass
+    for p in glob.glob(BACKLIGHT_GLOB):
+        try:
+            if int(open(p).read().strip()) == 0:
+                with open(p, "w") as f:
+                    f.write("4")
+        except (OSError, ValueError):
+            continue
+    dbg("oled-idle: powered off panel (bl_power=4)")
+
+def internal_dsi_enabled():
+    import glob
+    for p in glob.glob("/sys/class/drm/card*-DSI-*/enabled"):
+        try:
+            return open(p).read().strip() == "enabled"
+        except OSError:
+            continue
+    return None
 
 def battery_state():
     # (capacity%, on_ac) from sysfs; (None, True) if unreadable so we never block a suspend on a guess.
@@ -142,10 +226,13 @@ def battery_state():
 MIN_SUSPEND_PCT = 5   # below this on battery, suspend = brownout death (09-02 00:51); power off instead
 
 def do_suspend():
+    if os.path.exists("/run/pocknix-display-keepawake"):
+        print("pocknix-powerd: keepawake active (installer running) -> ignoring short-press suspend", flush=True)
+        return
     dbg("short press -> suspending")
     cap, ac = battery_state()
-    if cap is not None and cap < MIN_SUSPEND_PCT and not ac:
-        print(f"pocknix-powerd: battery {cap}% < {MIN_SUSPEND_PCT}% and unplugged -> poweroff instead of suspend", flush=True)
+    if cap is not None and cap <= MIN_SUSPEND_PCT and not ac:
+        print(f"pocknix-powerd: battery {cap}% <= {MIN_SUSPEND_PCT}% and unplugged -> poweroff instead of suspend", flush=True)
         try:
             subprocess.run(["systemctl", "poweroff"], timeout=SUSPEND_TIMEOUT,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -220,6 +307,33 @@ def pmic_key_down(dev):
 def has_power_key(dev):
     return ecodes.KEY_POWER in dev.capabilities().get(ecodes.EV_KEY, [])
 
+def is_dedicated_power_key(dev):
+    # Grab dedicated hardware power-key devices (e.g. pmic_pwrkey, gpio-keys Power)
+    # so compositors (gamescope-wl / Steam) do not also receive raw KEY_POWER on
+    # wake or on a dim-screen wake press and trigger their own suspend handler.
+    # Never grab multi-key keyboards (e.g. InputPlumber Keyboard).
+    keys = dev.capabilities().get(ecodes.EV_KEY, [])
+    return ecodes.KEY_POWER in keys and len(keys) <= 4
+
+def wake_session_screensaver():
+    # Dismiss Steam's screensaver / idle-dim state and reset its idle timer on
+    # resume or display-wake press so Steam does not fire PrepareForSystemSuspend
+    # 1s after wake.
+    import glob
+    for bus in glob.glob("/run/user/*/bus"):
+        uid_str = os.path.basename(os.path.dirname(bus))
+        if not uid_str.isdigit() or int(uid_str) < 1000:
+            continue
+        try:
+            subprocess.Popen(
+                ["busctl", "--timeout=2", "--user", f"--machine={uid_str}@", "call",
+                 "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                 "org.freedesktop.ScreenSaver", "SimulateUserActivity"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except OSError:
+            pass
+
 def scan(known_paths):
     found = {}
     for path in list_devices():
@@ -230,23 +344,175 @@ def scan(known_paths):
         except OSError:
             continue
         if has_power_key(dev):
-            print(f"pocknix-powerd: watching {path} ({dev.name})", flush=True)
+            grabbed = False
+            if is_dedicated_power_key(dev):
+                try:
+                    dev.grab()
+                    grabbed = True
+                except OSError:
+                    pass
+            print(f"pocknix-powerd: watching {path} ({dev.name}){' [grabbed]' if grabbed else ''}", flush=True)
             found[path] = dev
         else:
             dev.close()
     return found
 
-devs = {}                 # path -> InputDevice
+def scan_activity(known_paths, power_paths):
+    found = {}
+    for path in list_devices():
+        if path in known_paths or path in power_paths:
+            continue
+        try:
+            dev = InputDevice(path)
+        except OSError:
+            continue
+        caps = dev.capabilities()
+        if ecodes.EV_KEY in caps:
+            found[path] = dev
+        else:
+            dev.close()
+    return found
+
+abs_last = {}             # (path, code) -> last value
+abs_step = {}             # (path, code) -> min delta to count as user input
+keys_last = {}            # path -> tuple of active_keys()
+ABS_POLL_CODES = (ecodes.ABS_X, ecodes.ABS_Y, ecodes.ABS_Z, ecodes.ABS_RX, ecodes.ABS_RY, ecodes.ABS_RZ, ecodes.ABS_HAT0X, ecodes.ABS_HAT0Y)
+
+def _abs_threshold(dev, path, code):
+    key = (path, code)
+    if key not in abs_step:
+        if code in (ecodes.ABS_HAT0X, ecodes.ABS_HAT0Y):
+            step = 1
+        else:
+            step = 2500 if code in (ecodes.ABS_X, ecodes.ABS_Y, ecodes.ABS_RX, ecodes.ABS_RY) else 25
+            try:
+                info = dev.absinfo(code)
+                span = abs(info.max - info.min)
+                if span > 0:
+                    step = max(2, span // 16)
+            except Exception:
+                pass
+        abs_step[key] = step
+    return abs_step[key]
+
+def drain_activity_devs(activity_devs):
+    active = False
+    for path, dev in list(activity_devs.items()):
+        try:
+            # Poll kernel key/axis state via ioctl (EVIOCGKEY / EVIOCGABS) first:
+            # InputPlumber holds EVIOCGRAB on rsinput-gamepad and gpio-keys, which
+            # prevents evdev read() from receiving events on other fds, whereas
+            # EVIOCGKEY and EVIOCGABS read struct input_dev directly.
+            cur_keys = tuple(dev.active_keys())
+            prev_keys = keys_last.get(path, ())
+            if cur_keys != prev_keys:
+                keys_last[path] = cur_keys
+                if cur_keys:
+                    active = True
+            elif cur_keys:
+                active = True
+            caps_abs = dev.capabilities().get(ecodes.EV_ABS, [])
+            abs_codes = [c[0] if isinstance(c, tuple) else c for c in caps_abs]
+            for code in ABS_POLL_CODES:
+                if code not in abs_codes:
+                    continue
+                val = dev.absinfo(code).value
+                key = (path, code)
+                prev = abs_last.get(key)
+                if prev is None:
+                    abs_last[key] = val
+                elif abs(val - prev) >= _abs_threshold(dev, path, code):
+                    abs_last[key] = val
+                    active = True
+            for ev in dev.read():
+                if ev.type in (ecodes.EV_KEY, ecodes.EV_REL):
+                    active = True
+                elif ev.type == ecodes.EV_ABS:
+                    if ev.code in (ecodes.ABS_HAT0X, ecodes.ABS_HAT0Y):
+                        if ev.value != 0:
+                            active = True
+                    elif ev.code in (ecodes.ABS_X, ecodes.ABS_Y, ecodes.ABS_Z, ecodes.ABS_RX, ecodes.ABS_RY, ecodes.ABS_RZ):
+                        key = (path, ev.code)
+                        prev = abs_last.get(key)
+                        if prev is None:
+                            abs_last[key] = ev.value
+                        elif abs(ev.value - prev) >= _abs_threshold(dev, path, ev.code):
+                            abs_last[key] = ev.value
+                            active = True
+        except BlockingIOError:
+            continue
+        except (OSError, SystemError):
+            try: dev.close()
+            except OSError: pass
+            activity_devs.pop(path, None)
+            keys_last.pop(path, None)
+    return active
+
+devs = {}                 # path -> InputDevice (power-key devices)
+activity_devs = {}        # path -> InputDevice (controllers, touch, keyboard/mouse)
 down_at = {}              # path -> monotonic time of KEY_POWER down
 stuck = set()             # paths whose kernel key state says "down" while the PMIC says released
 last_scan = 0.0
 last_delta = boot_mono_delta()
 ignore_until = 0.0        # monotonic deadline; drop KEY_POWER until then
+start_mono = time.monotonic()
+last_input_mono = start_mono
+idle_state = "on"         # "on" | "dim" | "off"
+saved_idle_brightness = None
+last_dsi_en = internal_dsi_enabled()
+
+def wake_idle_display(reason):
+    global idle_state, saved_idle_brightness, last_input_mono
+    last_input_mono = time.monotonic()
+    if idle_state in ("dim", "off"):
+        restore_brightness(reason, saved_idle_brightness)
+        wake_session_screensaver()
+        idle_state = "on"
+        saved_idle_brightness = None
+
+def _on_shutdown(signum, _frame):
+    wake_idle_display("shutdown with idle-dimmed panel")
+    restore_brightness("shutdown with dim panel")
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, _on_shutdown)
+signal.signal(signal.SIGINT, _on_shutdown)
+
+restore_brightness("startup with dim panel")
 
 while True:
     now = time.monotonic()
+    dsi_en = internal_dsi_enabled()
+    if last_dsi_en is False and dsi_en is True:
+        idle_state = "on"
+        last_input_mono = now
+        restore_brightness("internal display enabled (undock)", saved_idle_brightness)
+        saved_idle_brightness = None
+        wake_session_screensaver()
+    last_dsi_en = dsi_en
     if now - last_scan >= RESCAN_SECS:
+        if now - start_mono < 15.0:
+            restore_brightness("startup dim-floor check")
         devs.update(scan(set(devs)))
+        activity_devs.update(scan_activity(set(activity_devs), set(devs)))
+        if drain_activity_devs(activity_devs) or os.path.exists("/run/pocknix-display-keepawake") or bool(glob.glob("/run/user/*/pocknix-display-keepawake")):
+            if idle_state != "on":
+                wake_idle_display("input activity or keepawake during rescan")
+            else:
+                last_input_mono = now
+        dim_secs, off_secs = oled_idle_timers()
+        if dim_secs > 0 and dsi_en is not False:
+            idle_for = now - last_input_mono
+            if off_secs > 0 and idle_for >= off_secs and idle_state != "off":
+                if idle_state == "on":
+                    saved_idle_brightness = set_panel_dim()
+                set_panel_off()
+                idle_state = "off"
+            elif idle_for >= dim_secs and idle_state == "on":
+                saved_idle_brightness = set_panel_dim()
+                idle_state = "dim"
+        elif dim_secs == 0 and idle_state != "on":
+            wake_idle_display("oled-idle disabled")
         last_scan = now
         # A phantom "down" with no release leaves the kernel's key state held: the next real
         # press then produces no down event at all (the input core drops same-value reports).
@@ -275,16 +541,18 @@ while True:
         continue
 
     by_fd = {dev.fd: (path, dev) for path, dev in devs.items()}
-    timeout = RESCAN_SECS
+    act_by_fd = {dev.fd: (path, dev) for path, dev in activity_devs.items()} if idle_state != "on" else {}
+    wait_fds = list(by_fd) + [fd for fd in act_by_fd if fd not in by_fd]
+    timeout = 0.2 if idle_state != "on" else 1.0
     if down_at:
         timeout = max(0.05, min(timeout, min(down_at.values()) + LONG_PRESS_SECS - time.monotonic()))
     try:
-        ready, _, _ = select.select(list(by_fd), [], [], timeout)
+        ready, _, _ = select.select(wait_fds, [], [], timeout)
     except OSError:
-        for dev in devs.values():
+        for dev in list(devs.values()) + list(activity_devs.values()):
             try: dev.close()
             except OSError: pass
-        devs.clear(); down_at.clear()
+        devs.clear(); activity_devs.clear(); down_at.clear()
         last_scan = 0.0
         continue
 
@@ -295,13 +563,35 @@ while True:
     if delta - last_delta > 0.5:
         ignore_until = now + RESUME_IGNORE_SECS
         down_at.clear()            # a pre-suspend down must not pair with a post-resume up
+        cap, ac = battery_state()
+        if cap is not None and cap <= MIN_SUSPEND_PCT and not ac:
+            # Kernel fuel-gauge (e.g. qcom-fg "Low battery during s2idle (soc=5%), waking system")
+            # wakes the device at 5% SoC, which is above upower's 2% critical threshold. Power off
+            # immediately without lighting up the OLED display so it does not sit unattended with
+            # the screen on for 5 minutes draining down to 2%.
+            do_poweroff(f"resumed at low battery ({cap}% <= {MIN_SUSPEND_PCT}%, unplugged)")
+            last_delta = delta
+            continue
         dbg(f"resume detected — ignoring power key for {RESUME_IGNORE_SECS}s")
         # Waking to a sub-floor (idle-dimmed) panel looks identical to a failed wake and
         # feeds the press spiral — make every wake visibly a wake.
-        restore_brightness("resume with dim panel")
+        if idle_state in ("dim", "off"):
+            wake_idle_display("resume from suspend")
+        else:
+            last_input_mono = now
+            restore_brightness("resume with dim panel")
+            wake_session_screensaver()
     last_delta = delta
 
+    if activity_devs and drain_activity_devs(activity_devs):
+        if idle_state != "on":
+            wake_idle_display("user input wake")
+        else:
+            last_input_mono = now
+
     for fd in ready:
+        if fd not in by_fd:
+            continue
         path, dev = by_fd[fd]
         try:
             for ev in dev.read():
@@ -322,23 +612,28 @@ while True:
                         t0 = now
                     stuck.discard(path)
                     if t0 is not None and now - t0 <= SHORT_PRESS_SECS:
+                        if idle_state != "on":
+                            wake_idle_display("power button press on idle-dim/off panel")
+                            continue
                         # If the screen is already blanked (Plasma/gamescope idle timeout turned
                         # DPMS off but the system is still awake), this press is "wake the display",
-                        # NOT "sleep". We don't grab the key, so the compositor gets it too and
-                        # un-blanks on the input event; we just decline to suspend. First press
-                        # wakes the screen, a later press (screen on) then suspends as normal.
+                        # NOT "sleep". Decline to suspend and actively wake the session screensaver.
                         if not screen_is_on():
                             dbg("screen off (idle-blank) -> wake only, not suspending")
+                            restore_brightness("press on blanked panel -> display wake")
+                            wake_session_screensaver()
                             continue
                         # Same intent when the panel is idle-dimmed below the visibility floor
                         # (this stack dims, never blanks — bl_power stays 0): the user is trying
                         # to get the screen back, so give them that, actively.
                         if looks_off():
                             restore_brightness("press on dim panel -> display wake")
+                            wake_session_screensaver()
                             continue
                         # guard the freeze window too: events queued across our own
                         # suspend get dropped even before the delta jump is seen
                         ignore_until = now + RESUME_IGNORE_SECS
+                        last_input_mono = now
                         do_suspend()
         except OSError:
             try: dev.close()

@@ -21,7 +21,7 @@
 pkgname=fex-emu
 _commit=14c92681f4d62cf84d901460e0358de09c8847a7
 pkgver=2610.20261007.14c92681
-pkgrel=1
+pkgrel=2   # 2 (2026-11-06): add 0007-fexcore-keep-guest-loads-whose-value-is-unused.patch (FEX #6074: declare HasSideEffects=true on guest load IR ops so dead-flag elimination does not delete faulting/polling memory loads such as HotSpot C1 implicit null checks `cmp rax, [rdx]` and safepoint polls `test [polling_page], eax`; fixes Slay the Spire / Necesse / Java games crashing ~12s in or hanging in ntsync_schedule).
 pkgdesc="Fast usermode x86/x86-64 emulator for AArch64, built with host+guest thunks"
 arch=('aarch64')
 url="https://github.com/FEX-Emu/FEX"
@@ -57,6 +57,7 @@ source=("fex::git+https://github.com/FEX-Emu/FEX.git#commit=${_commit}"
         '0002-split-thunk-build-thunkgen-only.patch'
         '0005-host-thunks-aarch64-char-signed-char.patch'
         '0006-thunkgen-march-armv8-sve.patch'
+        '0007-fexcore-keep-guest-loads-whose-value-is-unused.patch'
         'toolchain_x86_64.cmake'
         'toolchain_x86_32.cmake'
         'Config.json'
@@ -73,7 +74,7 @@ noextract=('fexsysroot-glibc.pkg.tar.zst'
            'fexsysroot-gcc-libs.pkg.tar.zst'
            'fexsysroot-lib32-gcc-libs.pkg.tar.zst'
            'fexsysroot-linux-api-headers.pkg.tar.zst')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
             'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
@@ -83,7 +84,7 @@ prepare() {
   git submodule update --init --recursive
   # Patch stack (armada order; 0004 nix intentionally absent, 0003 obsolete since 2607).
   local p
-  for p in 0001 0002 0005 0006; do
+  for p in 0001 0002 0005 0006 0007; do
     patch -p1 < "${srcdir}/${p}-"*.patch
   done
 
@@ -192,4 +193,5 @@ PYEOF
   #    thunks, and its per-game config flows via FEX_APP_CONFIG (env), not this file.
   # Thunk libs still ship; re-enable per-app via FEX_APP_CONFIG if a use case appears.
   install -Dm0644 "${srcdir}/Config.json" "${pkgdir}/usr/share/fex-emu/Config.json"
+  install -Dm0644 "${srcdir}/fex/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

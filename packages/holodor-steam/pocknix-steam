@@ -68,14 +68,21 @@ echo steamdeck_stable > "${STEAM}/package/beta"
 uid="$(id -u)"
 if pgrep -u "${uid}" -x steam >/dev/null 2>&1 || pgrep -u "${uid}" -f steamwebhelper >/dev/null 2>&1 || pgrep -u "${uid}" -x gamescope-wl >/dev/null 2>&1 || pgrep -u "${uid}" -x gamescope >/dev/null 2>&1; then
   echo "[pocknix-steam] clearing a stale Steam/gamescope from a previous session..."
-  env LD_LIBRARY_PATH="${LDLP}" "${CLIENT}" -shutdown >/dev/null 2>&1 || true
-  for _ in $(seq 1 8); do pgrep -u "${uid}" -x steam >/dev/null 2>&1 || break; sleep 1; done
+  # IMPORTANT: steam's bootstrapper only forwards -shutdown over ~/.steam/steam.pipe if
+  # ~/.steam/steam.pid exists and that PID is alive; without -ifrunning, invoking `steam -shutdown`
+  # when steam.pid is absent launches a brand-new headless foreground Steam instance!
+  _spid="$(cat "${HOME}/.steam/steam.pid" 2>/dev/null || true)"
+  if [ -n "${_spid}" ] && kill -0 "${_spid}" 2>/dev/null; then
+    timeout 5 env LD_LIBRARY_PATH="${LDLP}" "${CLIENT}" -ifrunning -shutdown >/dev/null 2>&1 || true
+    for _ in $(seq 1 6); do kill -0 "${_spid}" 2>/dev/null || break; sleep 0.5; done
+  fi
   pkill -u "${uid}" -KILL -x steam           2>/dev/null || true
-  pkill -u "${uid}" -KILL -f steamwebhelper  2>/dev/null || true
+  pkill -u "${uid}" -KILL -f 'steamwebhelper|steam-runtime-launcher|reaper' 2>/dev/null || true
   pkill -u "${uid}" -KILL -x gamescopereaper 2>/dev/null || true
   pkill -u "${uid}" -KILL -x mangoapp        2>/dev/null || true
   pkill -u "${uid}" -KILL -x gamescope-wl    2>/dev/null || true
   pkill -u "${uid}" -KILL -x gamescope       2>/dev/null || true
+  rm -f "${HOME}/.steam/steam.pid" "${HOME}/.steam/steam.pipe" "${STEAM}/.crash" 2>/dev/null || true
 fi
 
 # Default compat tool: seed the GLOBAL "run other titles with" mapping to the bundled ARM
@@ -84,6 +91,607 @@ fi
 # Seed-once (respects a user's own choice); must run while Steam is NOT running, which the
 # stale-client sweep above just guaranteed. See pocknix-steam-seed-default-compat.
 /usr/bin/pocknix-steam-seed-default-compat proton-cachyos || true
+
+# First-boot OOBE state: skip Steam's Welcome/Language/Timezone/Wi-Fi wizard automatically if a
+# Steam account is already present in loginusers.vdf (e.g. upgraded devices or subsequent boots)
+# or if the user already completed OOBE once. Inject /holodor-state.js before Steam's bundle loads.
+mkdir -p "${HOME}/.local/state"
+if grep -q '"AccountName"' "${STEAM}/config/loginusers.vdf" 2>/dev/null; then
+  touch "${HOME}/.local/state/pocknix-oobe-done" 2>/dev/null || true
+fi
+if [ -d "${STEAM}/steamui" ]; then
+  _can_android="false"
+  if [ -x /usr/local/bin/pocknix-boot-target ]; then
+    if timeout 3 /usr/local/bin/pocknix-boot-target status 2>/dev/null | grep -q '"supported": *true'; then
+      _can_android="true"
+    fi
+  fi
+  if [ -f "${HOME}/.local/state/pocknix-oobe-done" ]; then
+    printf 'window.__holodorSkipOobe = true;\nwindow.__holodorCanBootAndroid = %s;\n' "${_can_android}" > "${STEAM}/steamui/holodor-state.js"
+  else
+    printf 'window.__holodorSkipOobe = false;\nwindow.__holodorCanBootAndroid = %s;\n' "${_can_android}" > "${STEAM}/steamui/holodor-state.js"
+  fi
+fi
+
+# Patch Steam GamepadUI bundles (steamui/{sp.js,library.js,chunk~*.js} + index.html):
+# 1. Smooth scrolling across Webpack chunk splits:
+#    - Convert the 250 ms history scroll-saver throttle (Xz) into a trailing debounce so
+#      history.replace never fires mid-scroll.
+#    - Scope ScrollPanel's scroll-restore useLayoutEffect to [name, msScrollRestoreDelay] so
+#      history saves do not trigger scrollTo({behavior:"auto"}) mid-animation.
+#    - Enable ScrollSnap's NoTransform scrollIntoView (let f=!0) in library.js / sp.js so rapid
+#      D-Pad presses chain smoothly via m_scrollTopTarget without CSS scale jitter.
+# 2. Startup movie completion: run the startup-movie-played callback on complete/error/cancel
+#    rather than onVideoPlay so React remounts never cut off the startup animation.
+# 3. Post-wake auto-suspend guard: suppress SleepManagerService.OnRequestSuspend for 15 s after
+#    OnResumeFromSuspend (cleared on manual RequestSleep) so stale C++ idle timers across s2idle
+#    do not flash the Steam sleep logo and re-suspend 1 s after wake.
+# 4. Power menu "Boot to Android": add "Boot to Android" right below "Switch to Desktop" when
+#    Holodor Control reports dual-boot ABL support (window.__holodorCanBootAndroid).
+# 5. First-boot OOBE Stage 1 (Welcome -> Language -> Timezone -> Wi-Fi): omit SteamOS Oobe.Update()
+#    so English transitions to Sign-In with 0 restarts and non-English languages restart once
+#    cleanly onto localized Sign-In without looping.
+# 6. Post-game-exit focus restore: blur any active iframe and refocus GamepadUI's main window
+#    when an app exits so returning to an App Details page never strands controller input.
+# 7. Wake upper-left blue splash fixes: clear LastRequestedSideMenu in both OnSuspendRequest and
+#    OnSystemResumedFromSuspend (so neither Steam -> Power -> Sleep nor hardware power-button sleep
+#    ever unhides MainMenu_uid2 at (0,0) on wake), initialize ResumeDialog showingMovie state
+#    synchronously so Header/Footer never unmount/remount on wake, omit #1A9FFF DeckLogoColor SVG,
+#    and center .DialogContent in CSS instead of pinning to (top:0,left:0).
+# 8. Library scroll smoothness: defer ScrollPanel scroll-restoration scrollTop/scrollLeft DOM reads
+#    until scrolling settles (eliminating synchronous forced UpdateStyleAndLayout reflows right
+#    after CSSGrid row mounts), replace FocusRing's 500ms 60fps getBoundingClientRect/getComputedStyle
+#    rAF loop with a single post-transition settle check, skip redundant style.scrollSnapType
+#    mutations on non-snap containers while preserving monotonic rAF ScrollSnap target animation and
+#    overflow-anchor:none, omit duplicate per-card LibraryImageBackgroundGlow images in dense grids
+#    (and cap remaining CSS glow blur to 18px), and batch CSSGrid virtualizer commits to 2-row steps
+#    with renderOutsideRows=4.
+if [ -d "${STEAM}/steamui" ] && command -v python3 >/dev/null 2>&1; then
+  python3 - "${STEAM}/steamui" << 'PYEOF' || true
+import glob, json, os, re, sys
+
+steamui = sys.argv[1]
+PATCHER_REV = "holodor-steamui-89"
+stamp_path = os.path.join(steamui, ".holodor-patch-stamp")
+
+def _collect_targets():
+    files = []
+    idx = os.path.join(steamui, "index.html")
+    if os.path.isfile(idx):
+        files.append(idx)
+    for pat in ("sp.js", "library.js", "chunk~*.js"):
+        files.extend(sorted(glob.glob(os.path.join(steamui, pat))))
+    css_dir = os.path.join(steamui, "css")
+    if os.path.isdir(css_dir):
+        files.extend(sorted(glob.glob(os.path.join(css_dir, "*.css"))))
+    return files
+
+def _fingerprint(files):
+    sig = []
+    for fp in files:
+        try:
+            st = os.stat(fp)
+            sig.append([os.path.relpath(fp, steamui), st.st_size, st.st_mtime_ns])
+        except OSError:
+            pass
+    return {"rev": PATCHER_REV, "files": sig}
+
+_pre_sig = _fingerprint(_collect_targets())
+try:
+    with open(stamp_path, "r", encoding="utf-8") as sf:
+        if json.load(sf) == _pre_sig:
+            sys.exit(0)
+except Exception:
+    pass
+
+def apply_all(src, steps):
+    cur = src
+    for kind, pat, repl in steps:
+        if kind == "re":
+            cur, n = re.subn(pat, repl, cur)
+        elif kind == "str1":
+            n = 1 if pat in cur else 0
+            if n:
+                cur = cur.replace(pat, repl, 1)
+        else:
+            n = cur.count(pat)
+            if n:
+                cur = cur.replace(pat, repl)
+        if n < 1:
+            return src, False
+    return cur, True
+
+idx_path = os.path.join(steamui, "index.html")
+if os.path.isfile(idx_path):
+    try:
+        with open(idx_path, "r", encoding="utf-8") as f:
+            html = f.read()
+        if "/holodor-state.js" not in html and "<script" in html:
+            html2 = html.replace("<script", '<script src="/holodor-state.js"></script><script', 1)
+            if html2 != html:
+                with open(idx_path, "w", encoding="utf-8") as f:
+                    f.write(html2)
+    except Exception as e:
+        print(f"[pocknix-steam] index.html patch skipped: {e}", file=sys.stderr)
+
+candidates = []
+for pat in ("sp.js", "library.js", "chunk~*.js"):
+    candidates.extend(sorted(glob.glob(os.path.join(steamui, pat))))
+
+for p in candidates:
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            disk_s = f.read()
+        orig_bak = p + ".holodor.orig"
+        if "holodor" not in disk_s:
+            try:
+                with open(orig_bak, "w", encoding="utf-8") as bf:
+                    bf.write(disk_s)
+            except OSError:
+                pass
+            s = disk_s
+        elif os.path.isfile(orig_bak):
+            with open(orig_bak, "r", encoding="utf-8") as bf:
+                s = bf.read()
+        else:
+            s = disk_s
+
+        # 1a. Trailing debounce on history scroll-saver hook (Xz)
+        s = re.sub(
+            r'if\(([A-Za-z0-9_$]+)\.current&&\(([A-Za-z0-9_$]+)\.current=([A-Za-z0-9_$]+),!([A-Za-z0-9_$]+)\.current\)\)\{const ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.location\.pathname;',
+            r'if(\1.current){\2.current=\3,\4.current&&window.clearTimeout(\4.current);const \5=\6.location.pathname;',
+            s,
+        )
+
+        # 1b. Scope ScrollPanel scroll-restore useLayoutEffect deps to [name, msScrollRestoreDelay]
+        anchor = "trying to restore scrollTop of ${"
+        pos = s.find(anchor)
+        if pos != -1:
+            win_start = max(0, pos - 650)
+            win_end = min(len(s), pos + 450)
+            sub = s[win_start:win_end]
+            m = re.search(
+                r'\{name:([A-Za-z0-9_$]+),msScrollRestoreDelay:([A-Za-z0-9_$]+),parentOnScroll:[\s\S]*?trying to restore scrollTop of \$\{([A-Za-z0-9_$]+)\}[\s\S]*?\},\[(\3,[A-Za-z0-9_$]+,\2)\]\);',
+                sub,
+            )
+            if m:
+                old_deps = f"}},[{m.group(4)}]);"
+                new_deps = f"}},[{m.group(1)},{m.group(2)}]);"
+                sub2 = sub.replace(old_deps, new_deps, 1)
+                s = s[:win_start] + sub2 + s[win_end:]
+
+        # 1c. Enable ScrollSnap NoTransform scrollIntoView
+        s = re.sub(
+            r'(new [A-Za-z0-9_$]+\.wd\("ScrollSnap"\)\.Debug;let [A-Za-z0-9_$]+=)!1;',
+            r'\1!0;',
+            s,
+        )
+
+        # 2. StartupMovie onVideoPlay premature flag cleanup
+        s = re.sub(
+            r'onVideoComplete:([A-Za-z0-9_$]+),onVideoError:\1,onVideoPlay:([A-Za-z0-9_$]+)\}\),\(([^)]+)\)\(([A-Za-z0-9_$.]+),\{cm:([A-Za-z0-9_$]+),mode:([A-Za-z0-9_$.]+),bPlayingStartupMovie:([A-Za-z0-9_$]+),fnCancelStartupMove:\1\}\)',
+            r'onVideoComplete:()=>{\2(),\1()},onVideoError:()=>{\2(),\1()}}),(\3)(\4,{cm:\5,mode:\6,bPlayingStartupMovie:\7,fnCancelStartupMove:()=>{\2(),\1()}})',
+            s,
+        )
+
+        # 3. SleepManagerService 15s post-resume auto-suspend guard (atomic: grace check + manual RequestSleep clear)
+        if "__holodorResumeGraceUntil" not in s and "OnRequestSuspend(" in s and "OnResumeFromSuspend()" in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r'OnRequestSuspend\(([A-Za-z0-9_$]+)\)\{return (\1\.Body\(\)\.optionally_transition_to_low_power_downloads\(\)\?this\.SetShowConfirmSleepModal\(!0\):this\.InitiateSleep\(\1\.Body\(\)\.suppress_actual_suspend\(\)\),([A-Za-z0-9_$.]+))\}OnResumeFromSuspend\(\)\{return this\.OnSystemResumedFromSuspend\(\),\3\}',
+                    r'OnRequestSuspend(\1){if(Date.now()<(window.__holodorResumeGraceUntil||0))return \3;return \2}OnResumeFromSuspend(){return window.__holodorResumeGraceUntil=Date.now()+15e3,this.OnSystemResumedFromSuspend(),\3}',
+                ),
+                (
+                    "re",
+                    r'RequestSleep\(\)\{([A-Za-z0-9_$.]+)\.RequestSleep\(\{\}\)\}',
+                    r'RequestSleep(){window.__holodorResumeGraceUntil=0,\1.RequestSleep({})}',
+                ),
+            ])
+
+        # 4. Power menu "Boot to Android" action right below "Switch to Desktop"
+        if "__holodorRebootToAndroid" not in s and '"#SwitchingToDesktop"' in s and '"#SwitchToDesktop"' in s:
+            pm_pos = s.find('"#SwitchingToDesktop"')
+            pm_start = max(0, pm_pos - 2000)
+            pm_end = min(len(s), pm_pos + 3600)
+            pm_sub = s[pm_start:pm_end]
+            m_kl = re.search(
+                r'([A-Za-z0-9_$]+)=[A-Za-z0-9_$.]+\.isKioskModeLocked,([A-Za-z0-9_$]+)=[A-Za-z0-9_$.]+\.IsLockScreenActive\(\)',
+                pm_sub,
+            )
+            m_dlg = re.search(
+                r'\(([^)]+)\)\(\(([^)]+)\)\(([A-Za-z0-9_$]+),\{label:\([^)]+\)\("#SwitchingToDesktop"\),delayMs:([A-Za-z0-9_$.]+),onProceed:\(\)=>!\(([^)]+)\)\(\)&&[A-Za-z0-9_$.]+\.SwitchToDesktop\(\{\}\),onCancel:\(\)=>([A-Za-z0-9_$.]+)\.OpenPowerMenu\(null\)\}\),[A-Za-z0-9_$]+\)',
+                pm_sub,
+            )
+            m_ux = re.search(r'\(([0-9]+,[A-Za-z0-9_$]+\.uX)\)\([A-Za-z0-9_$]+\)', pm_sub)
+            m_itm = re.search(
+                r'([A-Za-z0-9_$]+)&&\(([^)]+)\)\(([A-Za-z0-9_$.]+),\{children:\[\(([^)]+)\)\(([A-Za-z0-9_$.]+),\{\}\),\(\4\)\(([A-Za-z0-9_$]+),\{feature:([A-Za-z0-9_$.]+),tone:"destructive",onSelected:(?:[A-Za-z0-9_$]+|[A-Za-z0-9_$]+=>\{[\s\S]{1,260}?\}),children:\([^)]+\)\("#SwitchToDesktop"\)\}\)\]\}\)',
+                pm_sub,
+            )
+            if m_kl and m_dlg and m_itm:
+                kiosk_v, lock_v = m_kl.group(1), m_kl.group(2)
+                pg_fn, jsx_fn, dlg_cls = m_dlg.group(1), m_dlg.group(2), m_dlg.group(3)
+                delay_v, px_fn, open_pm = m_dlg.group(4), m_dlg.group(5), m_dlg.group(6)
+                z_var, jsxs_fn, frag_cls = m_itm.group(1), m_itm.group(2), m_itm.group(3)
+                sep_cls, item_cls, feat_v = m_itm.group(5), m_itm.group(6), m_itm.group(7)
+                win_expr = f"({m_ux.group(1)})(_he)" if m_ux else "(_he?.currentTarget?.ownerDocument?.defaultView||window)"
+                old_tail = m_itm.group(0)
+                android_block = (
+                    f',!{kiosk_v}&&!{lock_v}&&Boolean(window.__holodorCanBootAndroid)&&"function"==typeof window.__holodorRebootToAndroid&&'
+                    f'({jsxs_fn})({frag_cls},{{children:[!{z_var}&&({jsx_fn})({sep_cls},{{}}),'
+                    f'({jsx_fn})({item_cls},{{feature:{feat_v},tone:"destructive",onSelected:_he=>{{const _ht={win_expr};'
+                    f'({pg_fn})(({jsx_fn})({dlg_cls},{{label:"Switching to Android...",delayMs:{delay_v},'
+                    f'onProceed:()=>!({px_fn})()&&window.__holodorRebootToAndroid(),'
+                    f'onCancel:()=>{open_pm}.OpenPowerMenu(null)}}),_ht)}},children:"Boot to Android"}})]}})'
+                )
+                pm_sub2 = pm_sub.replace(old_tail, old_tail + android_block, 1)
+                s = s[:pm_start] + pm_sub2 + s[pm_end:]
+
+        # 5. First-boot OOBE Stage 1 (atomic: omit Oobe.Update() route + Stage1 checks + SetOOBEComplete persistence)
+        if "holodor_oobe_done" not in s and "GetOOBEStage1Complete()" in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r',\{route:[A-Za-z0-9_$.]+\.GamepadUI\.Oobe\.Update\(\),component:\([^)]+\)\([A-Za-z0-9_$]+,\{\}\)\}',
+                    '',
+                ),
+                (
+                    "re",
+                    r'(GetOOBEStage1Complete\(\)\{const\[([A-Za-z0-9_$]+)\]=[^;]+oobe_test_mode_enabled"\),([A-Za-z0-9_$]+)=[^;]+;)return\(([A-Za-z0-9_$]+)\?\3:\2\)&&',
+                    r'\1return(\4?\3:Boolean(\2||window.__holodorSkipOobe||"1"===window.localStorage.getItem("holodor_oobe_done")||\3))&&',
+                ),
+                (
+                    "re",
+                    r'(const\[([A-Za-z0-9_$]+)\]=\([^)]+\)\("oobe_completed"\),\[([A-Za-z0-9_$]+)\]=\([^)]+\)\("oobe_test_mode_enabled"\),([A-Za-z0-9_$]+)=\([^)]+\)\([A-Za-z0-9_$.]+bOobeTestComplete\);)return\(\3\?\4:\2\)&&',
+                    r'\1return(\3?\4:Boolean(\2||window.__holodorSkipOobe||"1"===window.localStorage.getItem("holodor_oobe_done")||\4))&&',
+                ),
+                (
+                    "str1",
+                    'async SetOOBEComplete(){console.warn("SetOOBEComplete");',
+                    'async SetOOBEComplete(){console.warn("SetOOBEComplete");try{window.localStorage.setItem("holodor_oobe_done","1")}catch(_){}this.bOobeTestComplete.Set(!0);',
+                ),
+            ])
+
+        # 7a. Prevent ResumeDialog from flashing DeckLogoColor SVG or unmounting Header/Footer on wake
+        if '"startup_movie_used_for_resume"' in s and '"ResumeDialogInner"' in s and "/*!holodor_resume2*/" not in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r'(const ([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$.]+\)\(\),\[([A-Za-z0-9_$]+)\]=\(0,[A-Za-z0-9_$.]+\)\("startup_movie_used_for_resume"\),\[[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\]=[A-Za-z0-9_$]+\.useState)\(\)',
+                    r'\1(/*!holodor_resume2*/Boolean(\2&&\3))',
+                ),
+                (
+                    "re",
+                    r'(const ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\|\|[A-Za-z0-9_$]+;return\(0,[A-Za-z0-9_$.]+\)\(\2\?[A-Za-z0-9_$.]+:null,"ResumeDialogInner"\),\(0,[A-Za-z0-9_$.]+\)\()\3(\),\(0,[A-Za-z0-9_$.]+\)\()\3(\))',
+                    r'\1Boolean(\2)\4Boolean(\2)\5',
+                ),
+            ])
+        if "ResumeDialogInner" in s and ".DeckLogoColor" in s:
+            s = re.sub(
+                r'(ResumeDialogInner,children:\[)[^:\]]+\?[^:\]]+\.DeckLogoColor,\{\}\):null,',
+                r'\1null,',
+                s,
+            )
+
+        # 7b/7c. Clear LastRequestedSideMenu on suspend/resume and suppress VolumePopin across sink transitions
+        if "BShowSuspendResumeDialogs()" in s:
+            m_oy = re.search(r'BShowSuspendResumeDialogs\(\)\{return ([A-Za-z0-9_$]+)\.oy\.MainInstanceUIMode==', s)
+            if m_oy:
+                oy_id = m_oy.group(1)
+                clear_snip = f'(()=>{{try{{{oy_id}.oy.CloseSideMenus(),{oy_id}.oy.WindowStore?.GamepadUIMainWindowInstance?.MenuStore?.ClearLastRequestedSideMenu()}}catch(_){{}}}})(),'
+                if s.count("MenuStore?.ClearLastRequestedSideMenu()") < 2:
+                    s = re.sub(
+                        r'(async OnSuspendRequest\([A-Za-z0-9_$]+\)\{(?![\s\S]{0,520}?ClearLastRequestedSideMenu)[\s\S]{0,520}?this\.m_bSuspending=!0,this\.m_bShowResumeUI=!1,)',
+                        lambda m: m.group(1) + clear_snip,
+                        s,
+                    )
+                    s = re.sub(
+                        r'(async OnSystemResumedFromSuspend\(\)\{(?![\s\S]{0,460}?ClearLastRequestedSideMenu)[\s\S]{0,460}?this\.m_bSuspending=!1,)(this\.m_bShowResumeUI=!0,)',
+                        lambda m: m.group(1) + clear_snip + m.group(2),
+                        s,
+                    )
+            if "__holodorVolSuppressUntil" not in s:
+                s, _ = apply_all(s, [
+                    (
+                        "re",
+                        r'(async OnSuspendRequest\([A-Za-z0-9_$]+\)\{[\s\S]{0,520}?this\.m_bSuspending=!0,this\.m_bShowResumeUI=!1,)',
+                        r'\1window.__holodorVolSuppressUntil=1e15,window.__holodorHideVolPop?.(),',
+                    ),
+                    (
+                        "re",
+                        r'(async OnSystemResumedFromSuspend\(\)\{[\s\S]{0,460}?)(this\.m_bShowResumeUI=!0,)',
+                        r'\1window.__holodorVolSuppressUntil=Date.now()+3500,window.__holodorHideVolPop?.(),\2',
+                    ),
+                ])
+        if "m_VolumeChangedSubscribable" in s and "window.__holodorHideVolPop=" not in s:
+            s = re.sub(
+                r'(const\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]=([A-Za-z0-9_$]+)\.useState\(!1\),([A-Za-z0-9_$]+)=\4\.useRef\(0\),([A-Za-z0-9_$]+)=\4\.useCallback\(\(\)=>\{\3\(!0\),window\.clearTimeout\(\5\.current\),\5\.current=window\.setTimeout\(\(\)=>\3\(!1\),([A-Za-z0-9_$]+)\)\},\[\7\]\);)return \4\.useEffect\(\(\)=>window\.clearTimeout\(\5\.current\),\[\]\),\{bKeepVisible:\2,fnKeepVisible:\6\}',
+                r'\1return window.__holodorHideVolPop=()=>{window.clearTimeout(\5.current),\3(!1)},\4.useEffect(()=>()=>{window.clearTimeout(\5.current)},[]),{bKeepVisible:\2,fnKeepVisible:\6}',
+                s,
+            )
+            s = re.sub(
+                r'([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.useCallback\(([A-Za-z0-9_$]+)=>\{\3!=([A-Za-z0-9_$.]+)&&!([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\(\)\},\[\5,\6\]\),([A-Za-z0-9_$]+)=\2\.useCallback\(\(\)=>\{\5\|\|\6\(\)\},\[\5,\6\]\)',
+                r'\1=\2.useCallback(\3=>{!(Date.now()<(window.__holodorVolSuppressUntil||0))&&\3!=\4&&!\5&&\6()},[\5,\6]),\7=\2.useCallback(()=>{window.__holodorVolSuppressUntil=0,\5||\6()},[\5,\6])',
+                s,
+            )
+            s = re.sub(
+                r'([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.useCallback\(\(\)=>\{([A-Za-z0-9_$]+)\|\|([A-Za-z0-9_$]+)\(\)\},\[\3,\4\]\),([A-Za-z0-9_$]+)=\(([0-9]+,[A-Za-z0-9_$.]+)\)\(([A-Za-z0-9_$.]+)\);(\([0-9]+,[A-Za-z0-9_$.]+\))\((\5\?\.m_VolumeChangedSubscribable),\1\),\8\(([A-Za-z0-9_$.]+\.m_VolumePressedSubscribable),\1\)',
+                r'\1=\2.useCallback(()=>{!(Date.now()<(window.__holodorVolSuppressUntil||0))&&(\3||\4())},[\3,\4]),_hvp=\2.useCallback(()=>{window.__holodorVolSuppressUntil=0,\3||\4()},[\3,\4]),\5=(\6)(\7);\8(\9,\1),\8(\g<10>,_hvp)',
+                s,
+            )
+
+        # 8a. Replace FocusRing 500ms per-frame forced-reflow rAF loop with Frame-0 rAF + 220ms post-transition settle
+        if "BWantsFocusRing()" in s:
+            if "<=500&&" in s:
+                s = re.sub(
+                    r'const ([A-Za-z0-9_$]+)=performance\.now\(\);let ([A-Za-z0-9_$]+);const ([A-Za-z0-9_$]+)=\(\)=>\{([A-Za-z0-9_$]+)\(\),performance\.now\(\)-\1<=500&&\(\2=requestAnimationFrame\(\3\)\)\};return \3\(\),\(\)=>cancelAnimationFrame\(\2\)',
+                    r'const _hr=requestAnimationFrame(\4),\2=window.setTimeout(\4,220);return()=>{cancelAnimationFrame(_hr),window.clearTimeout(\2)}',
+                    s,
+                )
+            elif "const _hr=requestAnimationFrame(" not in s:
+                s = re.sub(
+                    r'const ([A-Za-z0-9_$]+)=window\.setTimeout\(([A-Za-z0-9_$]+),220\);return\(\)=>window\.clearTimeout\(\1\)',
+                    r'const _hr=requestAnimationFrame(\2),\1=window.setTimeout(\2,220);return()=>{cancelAnimationFrame(_hr),window.clearTimeout(\1)}',
+                    s,
+                )
+
+        # 8b. Avoid redundant style.scrollSnapType mutations on non-snap containers in ScrollSnap
+        if "/*!holodor_scrollsnap*/" not in s and "ResetScrollState(){" in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r'ResetScrollState\(\)\{this\.m_scrollTopTarget=void 0,this\.m_scrollLeftTarget=void 0,this\.m_window\|\|\(this\.m_element\.style\.scrollSnapType=""\)\}',
+                    r'ResetScrollState(){this.m_scrollTopTarget=void 0,this.m_scrollLeftTarget=void 0,!this.m_window&&this.m_element.style.scrollSnapType&&(this.m_element.style.scrollSnapType="")}',
+                ),
+                (
+                    "re",
+                    r'else this\.m_element\.style\.scrollSnapType="initial",this\.m_animation=new ([A-Za-z0-9_$]+)\(this\.m_element,\{scrollTop:([A-Za-z0-9_$]+),scrollLeft:([A-Za-z0-9_$]+)\},([A-Za-z0-9_$]+)\);',
+                    r'else((this.m_bHasScrollSnap??="none"!==window.getComputedStyle(this.m_element).scrollSnapType)&&(this.m_element.style.scrollSnapType="initial"),/*!holodor_scrollsnap*/this.m_animation=new \1(this.m_element,{scrollTop:\2,scrollLeft:\3},\4));',
+                ),
+            ])
+
+        # 8c. Omit duplicate hidden LibraryImageBackgroundGlow <img> in dense AllGames/Collection grids
+        if "LibraryImageBackgroundGlow" in s:
+            s = re.sub(
+                r',children:\(0,[A-Za-z0-9_$.]+\)\([A-Za-z0-9_$.]+,\{role:"presentation",app:[A-Za-z0-9_$]+,eAssetType:[A-Za-z0-9_$.]+,className:[A-Za-z0-9_$]+\(\)\.LibraryImageBackgroundGlow\}\)',
+                '',
+                s,
+            )
+
+        # 8d. Increase CSSGrid overscan to 8 rows and defer mid-glide ComputeLayout() to 4-row intervals
+        for _ror in ("renderOutsideRows:3}", "renderOutsideRows:4}", "renderOutsideRows:6}"):
+            if _ror in s:
+                s = s.replace(_ror, "renderOutsideRows:8}")
+        if "this.m_fLastScrollTop" in s and ":8" in s and "_holodorGliding?.25" not in s:
+            s = re.sub(
+                r'(this\.m_fLastScrollTop[\s\S]{1,80}?([A-Za-z0-9_$]+)>0\?)(?:\(\2>=4\?\.5:1\)|1)(:8\b)',
+                r'\g<1>(\2>=6?(this.props.scrollElement?._holodorGliding?.25:1):\2>=4?.5:1)\g<3>',
+                s,
+            )
+
+        # 8e. Defer ScrollPanel's scroll-restoration scrollTop/scrollLeft DOM reads until scrolling settles (120ms + 20ms Xz)
+        if "ScrollTop`,250,0" in s and "_holodorScrollTimer" not in s:
+            s = re.sub(
+                r'(\[[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)\]=\(0,[A-Za-z0-9_$]+\.Xz\)\(`\$\{[A-Za-z0-9_$]+\}ScrollTop`,)250(,0\),\[[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)\]=\(0,[A-Za-z0-9_$]+\.Xz\)\(`\$\{[A-Za-z0-9_$]+\}ScrollLeft`,)250(,0\),([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.useRef\(0\),([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.useRef\(0\),[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.useRef\(void 0\);let [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.useCallback\()([A-Za-z0-9_$]+)=>\{const\{scrollTop:[A-Za-z0-9_$]+,scrollLeft:[A-Za-z0-9_$]+\}=[A-Za-z0-9_$]+\.currentTarget;[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\),[A-Za-z0-9_$]+\.current=[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\),[A-Za-z0-9_$]+\.current=[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)&&\9\([A-Za-z0-9_$]+\)\}(,\[[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\]\))',
+                r'\g<1>20\g<3>20\g<5>\8=>{const _el=\8.currentTarget;\9&&\9(\8),window.clearTimeout(\6._holodorScrollTimer),\6._holodorScrollTimer=window.setTimeout(()=>{if(_el&&_el.isConnected){const _st=_el.scrollTop,_sl=_el.scrollLeft;_st!==\6.current&&(\2(_st),\6.current=_st),_sl!==\7.current&&(\4(_sl),\7.current=_sl)}},120)}\10',
+                s,
+            )
+
+        # 8f. Pure JS fast-path + trailing 160ms debounce for TabbedPage scrolledDown (zero mid-glide DOM scrollTop reads)
+        if "_holodorTabScrolled2" not in s and "currentTarget.scrollTop>1;" in s:
+            s = re.sub(
+                r'function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{return ([A-Za-z0-9_$]+)\.useCallback\(([A-Za-z0-9_$]+)=>\{(?:let|const) ([A-Za-z0-9_$]+)=\4\.currentTarget\.scrollTop>1;\2\(\5\)\},\[\2\]\)\}',
+                r'function \1(\2){const _ht=\3.useRef(0),_hv=\3.useRef(null);return \3.useCallback(\4=>{const _el=\4.currentTarget;if(_hv.current!==!0&&_el?._holodorScrollTop>1){_hv.current=!0,\2(!0);return}window.clearTimeout(_ht._holodorTabScrolled2),_ht._holodorTabScrolled2=window.setTimeout(()=>{if(_el&&_el.isConnected){const _b=(_el._holodorScrollTS>performance.now()-90?_el._holodorScrollTop:_el.scrollTop)>1;_b!==_hv.current&&(_hv.current=_b,\2(_b))}},160)},[\2])}',
+                s,
+            )
+            s = re.sub(
+                r'function\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.useCallback\(([A-Za-z0-9_$]+)=>\{(?:let|const) [A-Za-z0-9_$]+=\4\.currentTarget\.scrollTop>1;\1\([A-Za-z0-9_$]+\)\},\[\1\]\);return \2\}',
+                r'function(\1){const _ht=\3.useRef(0),_hv=\3.useRef(null);let \2=\3.useCallback(\4=>{const _el=\4.currentTarget;if(_hv.current!==!0&&_el?._holodorScrollTop>1){_hv.current=!0,\1(!0);return}window.clearTimeout(_ht._holodorTabScrolled2),_ht._holodorTabScrolled2=window.setTimeout(()=>{if(_el&&_el.isConnected){const _b=(_el._holodorScrollTS>performance.now()-90?_el._holodorScrollTop:_el.scrollTop)>1;_b!==_hv.current&&(_hv.current=_b,\1(_b))}},160)},[\1]);return \2}',
+                s,
+            )
+
+        # 8g. Eliminate CSSGrid.OnScroll/ComputeLayout's synchronous getBoundingClientRect() forced reflow (atomic across all CSSGrid methods)
+        if "_holodorScrollTop" not in s and "this.m_props[" in s:
+            s = re.sub(
+                r'Update\(([A-Za-z0-9_$]+)\)\{for\(let ([A-Za-z0-9_$]+) in this\.m_props\)\{let ([A-Za-z0-9_$]+)=this\.m_props\[\2\],([A-Za-z0-9_$]+)=\3\.start\+\(\3\.end-\3\.start\)\*\1;this\.m_object\[\2\]=\4\}\}',
+                r'Update(\1){for(let \2 in this.m_props){let \3=this.m_props[\2],\4=\3.start+(\3.end-\3.start)*\1;\2==="scrollTop"&&(this.m_object._holodorScrollTop=\4,this.m_object._holodorScrollTS=performance.now()),this.m_object[\2]=\4}}',
+                s,
+            )
+        if "_holodorRect()" not in s and "get itemsDisplayed(){return this.m_nItemsDisplayed}ComputeLayout(){" in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r'componentWillUnmount\(\)\{this\.StopListening\(this\.props\.scrollElement\)\}',
+                    r'componentWillUnmount(){window.clearTimeout(this.m_hHolodorCal),this.StopListening(this.props.scrollElement)}',
+                ),
+                (
+                    "re",
+                    r'(OnScroll\([A-Za-z0-9_$]+\)\{const\{renderOutsideRows:[A-Za-z0-9_$]+,childHeight:[A-Za-z0-9_$]+,scaleGridItems:[A-Za-z0-9_$]+\}=this\.props,([A-Za-z0-9_$]+)=)this\.m_elGrid\.current\.getBoundingClientRect\(\)([\s\S]{1,280}?const ([A-Za-z0-9_$]+)=this\.m_elGrid\.current\.ownerDocument\.defaultView,([A-Za-z0-9_$]+)=\([A-Za-z0-9_$]+\|\|0\)\*this\.fScaledChildHeight,[A-Za-z0-9_$]+=\2\.top-\5<)\4\.innerHeight(&&\2\.bottom\+\5>0[\s\S]{1,120}?this\.ComputeLayout\(\)\})\}',
+                    r'\1this._holodorRect()\3(\2.winH||\4.innerHeight)\6window.clearTimeout(this.m_hHolodorCal),this.m_hHolodorCal=window.setTimeout(()=>{const _se=this.props.scrollElement;if(this.m_elGrid?.current&&_se){const _r=this.m_elGrid.current.getBoundingClientRect(),_st=_se.scrollTop;this.m_fHolodorAnchor=_r.top+_st,this.m_fHolodorH=_r.height,Math.abs(_r.top-this.m_fLastScrollTop)>this.fScaledChildHeight*2.5&&(_se._holodorScrollTop=_st,_se._holodorScrollTS=performance.now(),this.m_fLastScrollTop=_r.top,this.ComputeLayout())}},450)}',
+                ),
+                (
+                    "str1",
+                    "OnRestoreScroll(){this.ComputeLayout()}",
+                    "OnRestoreScroll(){this.m_fHolodorAnchor=void 0,this.ComputeLayout()}",
+                ),
+                (
+                    "re",
+                    r'(this\.m_bWasIntersecting=[A-Za-z0-9_$]+\.isIntersecting,)(this\.ComputeLayout\(\))',
+                    r'\1this.m_fHolodorAnchor=void 0,\2',
+                ),
+                (
+                    "re",
+                    r'get itemsDisplayed\(\)\{return this\.m_nItemsDisplayed\}ComputeLayout\(\)\{const ([A-Za-z0-9_$]+)=this\.fScaledPaddedChildHeight,\{iItemsPerRow:([A-Za-z0-9_$]+)\}=this\.props,([A-Za-z0-9_$]+)=this\.m_elGrid\.current\.getBoundingClientRect\(\),([A-Za-z0-9_$]+)=this\.m_elGrid\.current\.ownerDocument\.defaultView,([A-Za-z0-9_$]+)=\(this\.props\.renderOutsideRows\|\|0\)\*\1,([A-Za-z0-9_$]+)=0-\5-\3\.top,([A-Za-z0-9_$]+)=\4\.innerHeight\+\5-\3\.top,',
+                    r'get itemsDisplayed(){return this.m_nItemsDisplayed}_holodorRect(){const _e=this.props.scrollElement;if(_e&&this.m_fHolodorAnchor!==void 0&&_e._holodorScrollTS>performance.now()-90){const _t=this.m_fHolodorAnchor-_e._holodorScrollTop;return{top:_t,bottom:_t+(this.m_fHolodorH||0),height:this.m_fHolodorH||0,winH:this.m_fHolodorWH}}const _r=this.m_elGrid.current.getBoundingClientRect(),_w=this.m_elGrid.current.ownerDocument.defaultView?.innerHeight||0;return _e&&(this.m_fHolodorAnchor=_r.top+_e.scrollTop,this.m_fHolodorH=_r.height,this.m_fHolodorWH=_w),{top:_r.top,bottom:_r.bottom,height:_r.height,winH:_w}}ComputeLayout(){const \1=this.fScaledPaddedChildHeight,{iItemsPerRow:\2}=this.props,\3=this._holodorRect(),\4=this.m_elGrid.current.ownerDocument.defaultView,\5=(this.props.renderOutsideRows||0)*\1,\6=0-\5-\3.top,\7=(\3.winH||\4.innerHeight)+\5-\3.top,',
+                ),
+                (
+                    "str1",
+                    "this.StartListening(),this.ComputeLayout()",
+                    "this.StartListening(),this.m_fHolodorAnchor=void 0,this.ComputeLayout()",
+                ),
+                (
+                    "re",
+                    r'(\.iItemsPerRow[=!]=+[A-Za-z0-9_$.]+\.iItemsPerRow\)?)(&&|\|\|)this\.ComputeLayout\(\)\}',
+                    r'\1\2(this.m_fHolodorAnchor=void 0,this.ComputeLayout())}',
+                ),
+            ])
+
+        # 8h. Stamp PropertyAnimator scrollTop/scrollLeft start time on first rAF tick using VSync _rt (atomic: Animator.OnInterval + PropertyAnimator.Start)
+        if "_holodorGliding=1" not in s and "this.m_propTargets" in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r'Cancel\(\)\{this\.m_bActive=!1\}OnInterval\(([A-Za-z0-9_$]+)\)\{if\(!this\.m_bActive\)return;let ([A-Za-z0-9_$]+)=performance\.now\(\)-this\.m_msStart([^;]*);if\(\2>=this\.m_options\.msDuration\)(?:\{this\.End\(\);return\}|return void this\.End\(\);)let ([A-Za-z0-9_$]+)=\2/this\.m_options\.msDuration;try\{this\.Update\(\1\(\4\)\)\}catch\{\}this\.m_window\.requestAnimationFrame\(this\.m_fnBoundAnimationFunc\)\}ClearInterval\(\)\{this\.m_bActive=!1\}',
+                    r'Cancel(){this.m_bActive=!1,this.m_object&&(this.m_object._holodorGliding=0)}OnInterval(\1,_rt){if(!this.m_bActive)return;const _hn=this.m_msLast?_rt||performance.now():performance.now();!this.m_msStart?(this.m_msStart=Math.max(1,_hn-10),this.m_msLast=_hn):this.m_msLast&&(_hn-this.m_msLast>36&&(this.m_msStart+=_hn-this.m_msLast-16),this.m_msLast=_hn);let \2=Math.max(0,_hn-this.m_msStart)\3;if(\2>=this.m_options.msDuration){this.m_object&&(this.m_object._holodorGliding=0),this.End();return}let \4=\2/this.m_options.msDuration;try{this.Update(\1(\4))}catch{}this.m_window.requestAnimationFrame(this.m_fnBoundAnimationFunc)}ClearInterval(){this.m_bActive=!1,this.m_object&&(this.m_object._holodorGliding=0)}',
+                ),
+                (
+                    "re",
+                    r'(for\(let ([A-Za-z0-9_$]+) in this\.m_propTargets\)\{let ([A-Za-z0-9_$]+)=parseFloat\(this\.m_object\[\2\]\)\|\|0,([A-Za-z0-9_$]+)=this\.m_propTargets\[\2\];\3!=\4&&\(this\.m_props\[\2\]=\{start:\3,end:\4\}\)\}super\.Start\(\))\}',
+                    r'\1,("scrollTop"in this.m_props||"scrollLeft"in this.m_props)&&(this.m_msStart=0,this.m_msLast=1,this.m_object._holodorGliding=1)}',
+                ),
+            ])
+        elif "_holodorGliding=1" in s:
+            s = s.replace(
+                "_hn-this.m_msLast>22&&(this.m_msStart+=_hn-this.m_msLast-16)",
+                "_hn-this.m_msLast>36&&(this.m_msStart+=_hn-this.m_msLast-16)",
+            )
+            s = s.replace(
+                "{this.End();return}",
+                "{this.m_object&&(this.m_object._holodorGliding=0),this.End();return}",
+            )
+
+        # 8i. Raise ScrollSnap's smooth-scroll cutoff to 2*vh (960px+) and cache static position/overflow flags in ancestor walk
+        if "Disabling smooth scrolling" in s and "=960," not in s:
+            s, _ = apply_all(s, [
+                (
+                    "re",
+                    r'(const [A-Za-z0-9_$]+=)500(;function [A-Za-z0-9_$]+\([A-Za-z0-9_$,]+\)\{const [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.Element;)',
+                    r'\g<1>120\g<2>',
+                ),
+                (
+                    "re",
+                    r'(([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.ownerDocument\.defaultView\.innerHeight,([A-Za-z0-9_$]+)=)40(,([A-Za-z0-9_$]+)=)[A-Za-z0-9_$]+\?\3:Math\.max\((?:\2\*\.4|\.4\*\2),\3\)',
+                    r'\g<1>960\g<4>Math.max(\2*2,\3)',
+                ),
+            ])
+        if "_holodorSF" not in s and "offsetParent}for(" in s:
+            s = re.sub(
+                r'for\(;([A-Za-z0-9_$]+);\)\{if\("ownerDocument"in \1\)\{const ([A-Za-z0-9_$]+)=window\.getComputedStyle\(\1\);if\((?:\2\.position==="fixed"\|\|\2\.position==="sticky"|"fixed"===\2\.position\|\|"sticky"===\2\.position)\)break\}([A-Za-z0-9_$]+)\+=\1\.offsetTop,([A-Za-z0-9_$]+)\+=\1\.offsetLeft,\1=\1\.offsetParent\}for\(\1=([A-Za-z0-9_$]+)\?\.parentElement;\1;\)\{const\{scrollTop:[A-Za-z0-9_$]+,scrollLeft:[A-Za-z0-9_$]+\}=([A-Za-z0-9_$]+)\(\1\);if\(\3-=[A-Za-z0-9_$]+,\4-=[A-Za-z0-9_$]+,"ownerDocument"in \1\)\{const ([A-Za-z0-9_$]+)=window\.getComputedStyle\(\1\);if\((?:\7\.position==="fixed"\|\|\7\.position==="sticky"|"fixed"===\7\.position\|\|"sticky"===\7\.position)\)break\}\1=\1\.parentElement\}',
+                r'for(;\1;){if("ownerDocument"in \1&&((\1._holodorSF??=(()=>{const _c=window.getComputedStyle(\1);return(_c.position==="fixed"||_c.position==="sticky"?1:0)|(_c.overflowY!=="visible"||_c.overflowX!=="visible"?2:0)})())&1))break;\3+=\1.offsetTop,\4+=\1.offsetLeft,\1=\1.offsetParent}for(\1=\5?.parentElement;\1;){const _sf="ownerDocument"in \1?(\1._holodorSF??=(()=>{const _c=window.getComputedStyle(\1);return(_c.position==="fixed"||_c.position==="sticky"?1:0)|(_c.overflowY!=="visible"||_c.overflowX!=="visible"?2:0)})()):2;if(_sf&2){const _sc=\6(\1);\3-=_sc.scrollTop,\4-=_sc.scrollLeft}if(_sf&1)break;\1=\1.parentElement}',
+                s,
+            )
+
+        # 8j. Run ScrollSnap layout reads BEFORE .focus({preventScroll:!0}) in SetDOMFocusAndScroll
+        if "SetDOMFocusAndScroll(" in s and "/*!holodor_focusscroll*/" not in s:
+            s = re.sub(
+                r'(SetDOMFocusAndScroll\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{this\.UpdateParentActiveChild\(\),this\.m_Tree\.OnChildActivated\(\2\),)(this\.m_Tree\.BIsActiveFocus\(\)\?\(\([0-9]+,[A-Za-z0-9_$.]+\)\(!this\.m_Tree\.BUseVirtualFocus\(\),"Virtual focus tree should not have browser focus"\),this\.m_element\?\.focus\(\{preventScroll:!0\}\)\):this\.m_Tree\.BUseVirtualFocus\(\)\|\|[A-Za-z0-9_$]+\(`Didn\'t move focus to element as tree \$\{this\.m_Tree\.id\} is not active focus tree`\)),(this\.m_Tree\.BIsActive\(\)&&\([0-9]+,[A-Za-z0-9_$.]+\)\(this,\3,\2,\4,\5\))\}',
+                r'\1/*!holodor_focusscroll*/\7,\6}',
+                s,
+            )
+
+        if s != disk_s:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(s)
+    except Exception as e:
+        print(f"[pocknix-steam] steamui patch skipped ({os.path.basename(p)}): {e}", file=sys.stderr)
+
+for cp in sorted(glob.glob(os.path.join(steamui, "css", "*.css"))):
+    try:
+        with open(cp, "r", encoding="utf-8") as f:
+            disk_cs = f.read()
+        corig_bak = cp + ".holodor.orig"
+        if "rgba(14,20,27," not in disk_cs and "overflow-anchor:none" not in disk_cs and "blur(18px)" not in disk_cs:
+            try:
+                with open(corig_bak, "w", encoding="utf-8") as bf:
+                    bf.write(disk_cs)
+            except OSError:
+                pass
+            cs = disk_cs
+        elif os.path.isfile(corig_bak):
+            with open(corig_bak, "r", encoding="utf-8") as bf:
+                cs = bf.read()
+        else:
+            cs = disk_cs
+            cs = cs.replace(
+                ".DialogContent{width:fit-content;height:fit-content;position:relative;margin:auto}",
+                ".DialogContent{width:fit-content;height:fit-content}",
+            )
+            cs = cs.replace(
+                "{animation:none;transition:none;background-position:-180% 0%;opacity:.8}",
+                "{display:none;animation:none;transition:none;opacity:0}",
+            )
+
+        cs = cs.replace(
+            "filter:saturate(3) brightness(200%) blur(50px)",
+            "filter:saturate(3) brightness(200%) blur(18px)",
+        )
+        cs = cs.replace(
+            "{overflow-y:auto;scroll-padding-top:20px;scroll-padding-bottom:20px}",
+            "{overflow-y:auto;overflow-anchor:none;scroll-padding-top:20px;scroll-padding-bottom:20px}",
+        )
+        # Eliminate 1920px-wide live backdrop-filter:blur(100px) readback passes on GamepadUI header, sticky tab bar,
+        # footer, and Library card badges (frees ~3-4ms/frame on Adreno 650 at 120Hz alongside rotation shader)
+        cs = cs.replace(
+            "backdrop-filter:blur(100px);background:rgba(0,0,0,.5)",
+            "backdrop-filter:none;background:rgba(14,20,27,.92)",
+        )
+        cs = cs.replace(
+            "background-color:rgba(0,0,0,.5);backdrop-filter:blur(100px)",
+            "background-color:rgba(14,20,27,.92);backdrop-filter:none",
+        )
+        cs = cs.replace(
+            "background-color:rgba(0,0,0,.5);z-index:-1;opacity:var(--gamepadui-header-background-opacity);backdrop-filter:blur(100px)",
+            "background-color:rgba(14,20,27,.92);z-index:-1;opacity:var(--gamepadui-header-background-opacity);backdrop-filter:none",
+        )
+        cs = cs.replace(
+            "background-color:rgba(0,0,0,.7);backdrop-filter:blur(100px)",
+            "background-color:rgba(14,20,27,.88);backdrop-filter:none",
+        )
+        cs = re.sub(
+            r'background-color:rgba\(0,0,0,\.5\);(align-items:center;display:flex;box-sizing:border-box;border-image:[^;]+;border-top:1px solid;)backdrop-filter:blur\(100px\)',
+            r'background-color:rgba(14,20,27,.92);\1backdrop-filter:none',
+            cs,
+        )
+        # Keep Library card focus 100% GPU-composited (transform:translateZ(15px) + static shadow/outline)
+        cs = cs.replace(
+            "filter:brightness(1) contrast(1);cursor:pointer;transition-property:filter,box-shadow,transform;transition-duration:.6s;",
+            "cursor:pointer;transition-property:transform;transition-duration:.2s;",
+        )
+        cs = cs.replace(
+            "filter:brightness(0.9);transition:filter,box-shadow,transform .1s cubic-bezier(0.16, 0.86, 0.43, 0.99);outline:none",
+            "transition:transform .12s cubic-bezier(0.16, 0.86, 0.43, 0.99);outline:none",
+        )
+        cs = cs.replace(
+            "transform:translateZ(15px);transition:filter,box-shadow,transform .3s cubic-bezier(0.16, 0.86, 0.43, 0.99);filter:brightness(1);box-shadow:0px 16px 24px 0px rgba(0,0,0,.5);z-index:12",
+            "transform:translateZ(15px);transition:transform .2s cubic-bezier(0.16, 0.86, 0.43, 0.99);box-shadow:0px 16px 24px 0px rgba(0,0,0,.5);z-index:12",
+        )
+        cs = cs.replace(
+            "background-size:300% 100%;z-index:2;opacity:0;transition:opacity .1s cubic-bezier(0.16, 0.86, 0.43, 0.99);mix-blend-mode:overlay;pointer-events:none}",
+            "display:none;pointer-events:none}",
+        )
+        cs = re.sub(
+            r'\{animation-name:[A-Za-z0-9_-]+;animation-duration:1s;animation-iteration-count:1;animation-fill-mode:backwards;transition:opacity \.3s cubic-bezier\(0\.17, 0\.45, 0\.14, 0\.83\);background-position:-180% 0%;opacity:\.8\}',
+            r'{display:none;animation:none;transition:none;opacity:0}',
+            cs,
+        )
+        cs = re.sub(
+            r'outline-offset:2px;outline:2px solid hsla\(0,0%,100%,\.6\);animation:[^;}]+1\.2s ease-in-out \.4s 20',
+            r'outline-offset:2px;outline:2px solid hsla(0,0%,100%,.75);animation:none',
+            cs,
+        )
+        if cs != disk_cs:
+            with open(cp, "w", encoding="utf-8") as f:
+                f.write(cs)
+    except Exception as e:
+        print(f"[pocknix-steam] steamui css patch skipped ({os.path.basename(cp)}): {e}", file=sys.stderr)
+
+try:
+    with open(stamp_path, "w", encoding="utf-8") as sf:
+        json.dump(_fingerprint(_collect_targets()), sf)
+except OSError:
+    pass
+PYEOF
+fi
 
 # ES-DE + ES-DE favorites into the Steam library: pocknix-steam-sync (pocknix-emulation) writes
 # shortcuts.vdf DIRECTLY — no Steam ROM Manager (its Electron CLI deadlocked on every display
@@ -106,7 +714,7 @@ for _dc in /usr/lib/pocknix/device.conf /etc/pocknix/device.conf; do
   [ -r "${_dc}" ] && . "${_dc}"
 done
 W="${POCKNIX_PANEL_W:-1080}"; H="${POCKNIX_PANEL_H:-1920}"
-REFRESH="${POCKNIX_PANEL_REFRESH:-120}"; ORIENT="${POCKNIX_PANEL_ORIENT:-left}"
+ORIENT="${POCKNIX_PANEL_ORIENT:-left}"
 PANEL_MM="${POCKNIX_PANEL_MM:-177x100}"
 
 # POCKNIX_ROTATION — where the 90-degree rotation happens (experiment 2026-09-20,
@@ -207,16 +815,42 @@ done
 # (module-always-sink gives it auto_null; the sm8250 card arrives 15-40 s into the boot via the
 # LPASS heal). A Steam that connects while only auto_null exists has been seen deaf for its whole
 # session (the 31 s auto_null window of bsp 29-33 on dock unplug). Also wait, bounded, for a
-# default sink that is not auto_null; start anyway after 20 s more.
+# default sink that is not auto_null; cap to 2 s if the system has already been up >= 45 s (e.g.
+# after first-boot Steam bootstrap or session switch) and 5 s on cold boot.
+_sink_max=5
+_up_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+[ "${_up_s:-0}" -ge 45 ] && _sink_max=2
 _sink_t0=$(date +%s)
 while :; do
   _def=$(timeout 2 pactl get-default-sink 2>/dev/null)
-  [ -n "${_def}" ] && [ "${_def}" != "auto_null" ] && break
-  [ $(( $(date +%s) - _sink_t0 )) -ge 20 ] && { echo "pocknix-steam: no real default sink after 20 s (have '${_def:-none}'), starting Steam anyway" >&2; break; }
-  sleep 0.5
+  [ -n "${_def}" ] && [ "${_def}" != "auto_null" ] && [ "${_def}" != "pocknix_sleep_null" ] && break
+  [ $(( $(date +%s) - _sink_t0 )) -ge "${_sink_max}" ] && { echo "pocknix-steam: no real default sink after ${_sink_max} s (have '${_def:-none}'), starting Steam anyway" >&2; break; }
+  sleep 0.3
 done
+# Startup audio floor check: if WirePlumber restored a muted or 0-volume default sink
+# (e.g. from a prior sleep hook or zeroed default-routes state), unmute and raise it to
+# 45% so the device never boots into a silent Steam session until the QAM slider is moved.
+if [ -n "${_def}" ] && command -v wpctl >/dev/null 2>&1; then
+  _vol_line=$(timeout 2 wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+  case "${_vol_line}" in
+    *"[MUTED]"*)
+      timeout 2 wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null || true
+      ;;
+  esac
+  _vol_num=$(printf '%s\n' "${_vol_line}" | awk '{print $2}')
+  if [ -n "${_vol_num}" ] && awk "BEGIN { exit !(${_vol_num} < 0.05) }" 2>/dev/null; then
+    timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.45 2>/dev/null || true
+    echo "pocknix-steam: raised silent default sink '${_def}' volume (${_vol_num} -> 0.45)" >&2
+  fi
+fi
 _pulse_wait=$(( $(date +%s) - _pulse_t0 ))
 [ "${_pulse_wait}" -gt 0 ] && echo "pocknix-steam: waited ${_pulse_wait} s for pipewire-pulse + a real default sink" >&2
+# Pre-create /tmp/steam_systemmanager so Steam's systemmanager.cpp takes its
+# "Fade from queried backlight" path (preserving current panel brightness seamlessly)
+# instead of "Fade from BIOS (first start)", which assumes Steam Deck BIOS 50%
+# brightness and dips backlight 3071 -> 2047 -> 3071 over 4 s while the Holodor
+# boot wordmark is still held on screen.
+[ -e /tmp/steam_systemmanager ] || : > /tmp/steam_systemmanager 2>/dev/null || true
 env -u WAYLAND_DISPLAY \
   GAMESCOPE_FAKE_OUTPUT_MM="${PANEL_MM}" \
   ${POCKNIX_GAMESCOPE_REFRESH_PREFER_LOWEST:+GAMESCOPE_DYNAMIC_REFRESH_PREFER_LOWEST=${POCKNIX_GAMESCOPE_REFRESH_PREFER_LOWEST}} \

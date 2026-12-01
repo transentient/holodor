@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Reboot to Android
-Comment=Switch ROCKNIX ABL boot mode to Android and restart
+Comment=Switch Holodor ABL boot mode to Android and restart
 Icon=system-reboot
 Exec=/usr/local/bin/pocknix-boot-target reboot-android
 Terminal=false

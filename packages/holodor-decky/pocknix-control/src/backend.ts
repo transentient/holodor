@@ -14,6 +14,7 @@ export const setLedMode = (mode: string) => call<[string], Config>("set_led_mode
 export const zeroStickCenters = () => call<[], Config>("zero_stick_centers");
 export const resetStickCenters = () => call<[], Config>("reset_stick_centers");
 export const setDownloadInhibitMode = (mode: string) => call<[string], Config>("set_download_inhibit_mode", mode);
+export const setOledIdleMode = (mode: string) => call<[string], Config>("set_oled_idle_mode", mode);
 export const setLavdMode = (mode: string) => call<[string], Config>("set_lavd_mode", mode);
 export const saveTweaks = (data: Tweaks) => call<[Tweaks], Config>("save_tweaks", data);
 export const detectSdcard = () => call<[], SdcardInfo>("detect_sdcard");

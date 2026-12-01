@@ -51,7 +51,7 @@ case "$MODE" in
     done
     G=$(ls -d /sys/class/devfreq/*.gpu 2>/dev/null | head -1)
     [ -n "$G" ] && echo "gpu: $(cat $G/max_freq)/$(cat $G/available_frequencies | tr ' ' '\n' | sort -n | tail -1) Hz"
-    echo "mode: $(cat "$MODE_FILE" 2>/dev/null || echo performance)"
+    echo "mode: $(cat "$MODE_FILE" 2>/dev/null || echo balanced)"
     [ -r /run/pocknix/transient-power-mode ] && echo "transient: $(cat /run/pocknix/transient-power-mode 2>/dev/null)"
     exit 0 ;;
   *) echo "usage: $0 [--transient] {eco|balanced|performance|max|restore|status}"; exit 2 ;;

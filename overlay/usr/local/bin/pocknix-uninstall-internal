@@ -20,6 +20,9 @@
 #
 # Never touches abl/xbl/modem/persist/super — only ROCKNIX, POCKNIX_ROOT, and userdata.
 set -euo pipefail
+# pkexec sanitizes PATH to /usr/sbin:/usr/bin:/sbin:/bin, stripping /usr/local/bin where
+# sibling helpers (pocknix-clear-frp, etc.) live.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 # Device facts (internal disk + boot contract) come from the BSP's device.conf; the
 # defaults equal the RP6/SM8550 values (see pocknix-install-internal).
@@ -39,7 +42,8 @@ esac
 DEVICE="${DEVICE:-${POCKNIX_INTERNAL_DISK:-/dev/sda}}"
 BOOT_NAME="${POCKNIX_BOOT_GPT_NAME:-HOLODOR}"     # GPT name of the boot FAT  (pocknix-install-internal)
 LEGACY_BOOT_NAME="ROCKNIX"                        # installs made before 2026-09-17 (basic-data typed; see the install header)
-ROOT_NAME="${POCKNIX_ROOT_LABEL:-POCKNIX_ROOT}"   # GPT name of the ext4 root
+ROOT_NAME="${POCKNIX_ROOT_LABEL:-HOLODOR_ROOT}"   # GPT name of the ext4 root
+LEGACY_ROOT_NAME="POCKNIX_ROOT"                   # installs made before 2026-11-06 on sm8250
 DISABLE_BOOT=0 ; ENABLE_BOOT=0 ; DRY_RUN=0 ; ASSUME_YES=0 ; FRP_MODE=""   # clear | keep | "" (ask; --yes clears)
 
 say()  { echo -e "[\033[1;34mpocknix-uninstall\033[0m] $*"; }
@@ -64,12 +68,12 @@ done
 for t in parted blkid lsblk findmnt wipefs; do command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"; done
 [ -b "$DEVICE" ] || die "$DEVICE is not a block device"
 
-# partition lookup helper: echo the partition NUMBER for a GPT name (empty if absent)
-partnum() { parted -m -s "$DEVICE" print 2>/dev/null | awk -F: -v n="$1" '$6==n{print $1}'; }
+# partition lookup helper: echo the partition NUMBER for a GPT name (non-zero if absent so || fallback works)
+partnum() { parted -m -s "$DEVICE" print 2>/dev/null | awk -F: -v n="$1" '$6==n{print $1}' | grep .; }
 partdev() { case "$DEVICE" in *[0-9]) echo "${DEVICE}p$1" ;; *) echo "${DEVICE}$1" ;; esac; }
 
 BOOT_NUM="$(partnum "$BOOT_NAME" || partnum "$LEGACY_BOOT_NAME" || true)"
-ROOT_NUM="$(partnum "$ROOT_NAME" || true)"
+ROOT_NUM="$(partnum "$ROOT_NAME" || partnum "$LEGACY_ROOT_NAME" || true)"
 
 # ---------------------------------------------------------------------------------------------------
 # Re-enable internal boot: recreate the boot FAT --disable-boot removed + regenerate KERNEL from the
@@ -133,6 +137,7 @@ if [ "$ENABLE_BOOT" = 1 ]; then
     say "fstab: /flash now PARTUUID=${NEW_PARTUUID}"
   fi
   cleanup_enable; trap - EXIT
+  command -v pocknix-boot-target >/dev/null 2>&1 && pocknix-boot-target set-linux >/dev/null 2>&1 || true
   say "Done — internal boot re-enabled. Power off, REMOVE the SD, and boot: internal pocknix should come up."
   exit 0
 fi
@@ -147,6 +152,12 @@ if [ "$DISABLE_BOOT" = 1 ]; then
   say "POCKNIX_ROOT is left intact; finish cleanup from the SD with: pocknix-uninstall-internal"
   if [ "$ASSUME_YES" != 1 ] && [ "$DRY_RUN" != 1 ]; then
     read -rp "Proceed? After reboot the device will boot the SD. [y/N]: " c; [[ $c =~ ^[Yy]$ ]] || die "aborted"
+  fi
+  if [ "$DRY_RUN" != 1 ] && [ -f /flash/abl-backup/abl_a.img ] && [ -f /flash/abl-backup/abl_b.img ] && [ ! -f /var/lib/holodor/abl-backup/abl_a.img ]; then
+    mkdir -p /var/lib/holodor/abl-backup
+    cp -f /flash/abl-backup/abl_a.img /flash/abl-backup/abl_b.img /var/lib/holodor/abl-backup/ 2>/dev/null || true
+    [ -f /flash/abl-backup/SHA256SUMS ] && cp -f /flash/abl-backup/SHA256SUMS /var/lib/holodor/abl-backup/ 2>/dev/null || true
+    sync
   fi
   mountpoint -q /flash && run umount /flash || true
   run parted -s "$DEVICE" rm "$BOOT_NUM"   # kernel can't re-read a busy disk; the on-disk GPT IS updated
@@ -202,6 +213,35 @@ if [ "$FRP" = populated ] && [ "$DRY_RUN" != 1 ]; then
   if [ "$FRP_MODE" = clear ]; then pocknix-clear-frp --yes || die "could not clear frp — stopping before touching the disk"; fi
 fi
 
+# Preserve any stock ABL backup held only on the internal install before deleting its partitions
+# (e.g. when uninstalling from a freshly flashed rescue SD card).
+if [ "$DRY_RUN" != 1 ] && [ ! -f /flash/holodor_abl/abl_a.img ] && [ ! -f /flash/abl-backup/abl_a.img ]; then
+  for _pnum in "$BOOT_NUM" "$ROOT_NUM"; do
+    [ -n "$_pnum" ] || continue
+    _pdev="$(partdev "$_pnum")"
+    [ -b "$_pdev" ] || continue
+    _tmpmnt="$(mktemp -d)"
+    if mount -o ro "$_pdev" "$_tmpmnt" 2>/dev/null; then
+      for _sub in abl-backup var/lib/holodor/abl-backup holodor_abl; do
+        if [ -f "$_tmpmnt/$_sub/abl_a.img" ] && [ -f "$_tmpmnt/$_sub/abl_b.img" ]; then
+          if command -v pocknix-restore-stock-abl >/dev/null 2>&1 \
+             && pocknix-restore-stock-abl --find --from "$_tmpmnt/$_sub" --stage-to /var/lib/holodor/abl-backup 2>/dev/null | grep -q '^backup_dir=/'; then
+            if mountpoint -q /flash; then
+              mkdir -p /flash/abl-backup
+              cp -f /var/lib/holodor/abl-backup/abl_a.img /var/lib/holodor/abl-backup/abl_b.img /var/lib/holodor/abl-backup/SHA256SUMS /flash/abl-backup/ 2>/dev/null || true
+            fi
+            say "Preserved stock bootloader backup from internal partition onto SD (/flash/abl-backup)."
+            break
+          fi
+        fi
+      done
+      umount "$_tmpmnt" 2>/dev/null || true
+    fi
+    rmdir "$_tmpmnt" 2>/dev/null || true
+    [ -f /var/lib/holodor/abl-backup/abl_a.img ] && break
+  done
+fi
+
 if [ -n "$ROOT_NUM" ]; then run parted -s "$DEVICE" rm "$ROOT_NUM"; fi
 BOOT_NUM="$(partnum "$BOOT_NAME" || partnum "$LEGACY_BOOT_NAME" || true)"            # re-read: numbers can shift after an rm
 if [ -n "$BOOT_NUM" ]; then run parted -s "$DEVICE" rm "$BOOT_NUM"; fi
@@ -226,5 +266,6 @@ partprobe "$DEVICE" 2>/dev/null || true
 # (and armada-installer) do; then Android formats silently and runs its setup wizard.
 dd if=/dev/zero of="$(partdev "$newnum")" bs=1M count=8 conv=fsync status=none 2>/dev/null || true
 wipefs -a "$(partdev "$newnum")" 2>/dev/null || true
-say "Done: userdata restored as partition #$newnum (${UD_START}–${END}MiB). Power off and boot."
-say "The SD/Android now boots; reinstall a fresh pocknix later with pocknix-install-internal."
+command -v pocknix-boot-target >/dev/null 2>&1 && pocknix-boot-target set-android >/dev/null 2>&1 || true
+say "Done: userdata restored as partition #$newnum (${UD_START}–${END}MiB), boot target set to Android."
+say "Power off, remove the SD card, and power on to boot Android."

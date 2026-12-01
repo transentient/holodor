@@ -1,0 +1,13 @@
+# Holodor: hold frame-34.png in /dev/fb0 with tty1 in KD_GRAPHICS across reboot
+# instead of spawning plymouthd --mode=reboot (see /usr/local/bin/pocknix-shutdown-splash).
+[Unit]
+Description=Show Holodor Reboot Screen
+DefaultDependencies=no
+Before=systemd-reboot.service
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/pocknix-shutdown-splash

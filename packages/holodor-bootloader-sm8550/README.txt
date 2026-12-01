@@ -3,8 +3,8 @@ Holodor bootloader folder for SM8550 / QCS8550 devices (Retroid Pocket Nova / RP
 
 Full instructions: INSTALL.md in the Holodor release. Short version:
 
-1. In Android, open the Files app and copy this whole rocknix_abl folder from the
-   SD card to the top level of the internal storage (/sdcard/rocknix_abl).
+1. In Android, open the Files app and copy this whole holodor_abl folder from the
+   SD card to the top level of the internal storage (/sdcard/holodor_abl).
 2. Settings > Handheld Settings > Advanced > Run script as Root > backup_abl.sh
    (On AYN Odin 2: Settings > Odin settings > Run script as Root > backup_abl.sh)
    Then check that abl_a.img and abl_b.img exist in this folder on internal storage.

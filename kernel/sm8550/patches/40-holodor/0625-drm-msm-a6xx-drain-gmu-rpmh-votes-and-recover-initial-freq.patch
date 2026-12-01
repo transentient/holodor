@@ -1,0 +1,289 @@
+From: Holodor <holodor@bonesaw.com>
+Subject: [PATCH] drm/msm/a6xx: synchronous SMMU+CX GDSC collapse and non-latching GMU recovery
+
+1. In a6xx_gmu_shutdown(), wait for all GMU RSCC DRV0 TCSes to drain via
+   a6xx_gmu_rpmh_off(gmu) after HFI_H2F_MSG_PREPARE_SLUMBER before asserting
+   REG_A6XX_GMU_CM3_SYSRESET and calling a6xx_rpmh_stop(), matching
+   a6xx_gmu_force_off().
+2. Add a6xx_gmu_suspend_smmu() to synchronously runtime-suspend 3da0000.iommu
+   alongside pm_runtime_suspend(gmu->cxpd) whenever collapsing gpu_cc_cx_gdsc
+   in a6xx_gmu_resume() and a6xx_recover().
+3. If all a6xx_gmu_resume() retries are exhausted, keep gmu->dev + clocks on,
+   mark gmu->hung = true, and return 0 rather than latching runtime_error on
+   3d00000.gpu; fast-fail a6xx_gmu_set_oob() and guard ring/SQE MMIO while
+   gmu->hung so gpu->recover_work cleanly collapses CX GDSC and re-inits HW.
+4. Clear any stray A6XX_HFI_IRQ_BLOCKED_MSG_MASK (0x4) bit in
+   REG_A6XX_GMU_GMU2HOST_INTR_CLR if an HFI command times out.
+
+Signed-off-by: Holodor <holodor@bonesaw.com>
+---
+diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c	2026-11-12 20:42:46.107838498 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c	2026-11-12 20:45:10.556320818 +0900
+@@ -225,7 +225,11 @@
+ 		return;
+ 
+ 	if (!gmu->legacy) {
+-		a6xx_hfi_set_freq(gmu, perf_index, bw_index);
++		ret = a6xx_hfi_set_freq(gmu, perf_index, bw_index);
++		if (ret) {
++			gmu->hung = true;
++			return;
++		}
+ 		/* With Bandwidth voting, we now vote for all resources, so skip OPP set */
+ 		if (!bw_index)
+ 			dev_pm_opp_set_opp(&gpu->pdev->dev, opp);
+@@ -410,6 +414,9 @@
+ 	if (adreno_has_rgmu(adreno_gpu))
+ 		return 0;
+ 
++	if (!pm_runtime_active(gmu->dev) || gmu->hung)
++		return -ETIMEDOUT;
++
+ 	if (state >= ARRAY_SIZE(a6xx_gmu_oob_bits))
+ 		return -EINVAL;
+ 
+@@ -452,11 +459,13 @@
+ 			break;
+ 	} while (true);
+ 
+-	if (ret)
++	if (ret) {
++		gmu->hung = true;
+ 		DRM_DEV_ERROR(gmu->dev,
+ 			"Timeout waiting for GMU OOB set %s: 0x%x\n",
+ 				a6xx_gmu_oob_bits[state].name,
+ 				gmu_read(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO));
++	}
+ 
+ 	/* Clear the acknowledge interrupt */
+ 	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR, 1 << ack);
+@@ -1179,18 +1188,20 @@
+ 	a6xx_rpmh_stop(gmu);
+ }
+ 
+-static void a6xx_gmu_set_initial_freq(struct msm_gpu *gpu, struct a6xx_gmu *gmu)
++static int a6xx_gmu_set_initial_freq(struct msm_gpu *gpu, struct a6xx_gmu *gmu)
+ {
+ 	struct dev_pm_opp *gpu_opp;
+ 	unsigned long gpu_freq = gmu->gpu_freqs[gmu->current_perf_index];
+ 
+ 	gpu_opp = dev_pm_opp_find_freq_exact(&gpu->pdev->dev, gpu_freq, true);
+ 	if (IS_ERR(gpu_opp))
+-		return;
++		return PTR_ERR(gpu_opp);
+ 
+ 	gmu->freq = 0; /* so a6xx_gmu_set_freq() doesn't exit early */
+ 	a6xx_gmu_set_freq(gpu, gpu_opp, false);
+ 	dev_pm_opp_put(gpu_opp);
++
++	return gmu->hung ? -ETIMEDOUT : 0;
+ }
+ 
+ static void a6xx_gmu_set_initial_bw(struct msm_gpu *gpu, struct a6xx_gmu *gmu)
+@@ -1264,17 +1275,31 @@
+ 	return 0;
+ }
+ 
++void a6xx_gmu_suspend_smmu(struct msm_gpu *gpu)
++{
++	struct adreno_smmu_priv *adreno_smmu = dev_get_drvdata(&gpu->pdev->dev);
++	const struct io_pgtable_cfg *cfg;
++
++	if (!adreno_smmu || !adreno_smmu->cookie || !adreno_smmu->get_ttbr1_cfg)
++		return;
++
++	cfg = adreno_smmu->get_ttbr1_cfg(adreno_smmu->cookie);
++	if (cfg && cfg->iommu_dev)
++		pm_runtime_suspend(cfg->iommu_dev);
++}
+ 
+ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
+ {
+ 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+ 	struct msm_gpu *gpu = &adreno_gpu->base;
+ 	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
++	int retries = 0;
+ 	int status, ret;
+ 
+ 	if (WARN(!gmu->initialized, "The GMU is not set up yet\n"))
+ 		return -EINVAL;
+ 
++retry:
+ 	gmu->hung = false;
+ 
+ 	/* Turn on the resources */
+@@ -1346,18 +1371,54 @@
+ 	enable_irq(gmu->hfi_irq);
+ 
+ 	/* Set the GPU to the current freq */
+-	a6xx_gmu_set_initial_freq(gpu, gmu);
++	ret = a6xx_gmu_set_initial_freq(gpu, gmu);
++	if (ret) {
++		if (retries >= 2) {
++			gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK, ~0);
++			gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, ~0);
++			gmu->hung = true;
++			return 0;
++		}
++		a6xx_gmu_force_off(gmu);
++		goto disable_clk;
++	}
+ 
+ 	return 0;
+ 
+ disable_irq:
++	if (retries >= 2) {
++		gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK, ~0);
++		gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, ~0);
++		enable_irq(gmu->hfi_irq);
++		a6xx_rpmh_stop(gmu);
++		gmu->hung = true;
++		return 0;
++	}
+ 	disable_irq(gmu->gmu_irq);
+ 	a6xx_rpmh_stop(gmu);
+ disable_clk:
++	dev_pm_opp_set_opp(&gpu->pdev->dev, NULL);
+ 	clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
+ rpm_put:
+-	pm_runtime_put(gmu->gxpd);
+-	pm_runtime_put(gmu->dev);
++	if (!IS_ERR_OR_NULL(gmu->gxpd))
++		pm_runtime_put_sync(gmu->gxpd);
++	if (!IS_ERR_OR_NULL(gmu->cxpd)) {
++		reinit_completion(&gmu->pd_gate);
++		dev_pm_genpd_add_notifier(gmu->cxpd, &gmu->pd_nb);
++		dev_pm_genpd_synced_poweroff(gmu->cxpd);
++	}
++	pm_runtime_put_sync(gmu->dev);
++	a6xx_gmu_suspend_smmu(gpu);
++	if (!IS_ERR_OR_NULL(gmu->cxpd)) {
++		pm_runtime_suspend(gmu->cxpd);
++		wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(200));
++		dev_pm_genpd_remove_notifier(gmu->cxpd);
++	}
++	if (retries < 2) {
++		retries++;
++		msleep(10);
++		goto retry;
++	}
+ 
+ 	return ret;
+ }
+@@ -1437,6 +1498,9 @@
+ 	/* Stop the interrupts and mask the hardware */
+ 	a6xx_gmu_irq_disable(gmu);
+ 
++	/* Make sure there are no outstanding RPMh votes */
++	a6xx_gmu_rpmh_off(gmu);
++
+ 	/* Halt the gmu cm3 core */
+ 	gmu_write(gmu, REG_A6XX_GMU_CM3_SYSRESET, 1);
+ 
+@@ -1462,7 +1526,7 @@
+ 	 * Force the GMU off if we detected a hang, otherwise try to shut it
+ 	 * down gracefully
+ 	 */
+-	if (gmu->hung)
++	if (gmu->hung || a6xx_gpu->hung)
+ 		a6xx_gmu_force_off(gmu);
+ 	else
+ 		a6xx_gmu_shutdown(gmu);
+diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-11-12 20:42:46.087944996 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-11-12 20:45:16.580423767 +0900
+@@ -176,7 +176,10 @@
+ 	wptr = get_wptr(ring);
+ 
+ 	/* Update HW if this is the current ring and we are not in preempt*/
+-	if (!a6xx_in_preempt(a6xx_gpu)) {
++	if (a6xx_gpu->gmu.hung) {
++		ring->restore_wptr = true;
++		kthread_queue_work(gpu->worker, &gpu->recover_work);
++	} else if (!a6xx_in_preempt(a6xx_gpu)) {
+ 		if (a6xx_gpu->cur_ring == ring)
+ 			a6xx_fenced_write(a6xx_gpu, REG_A6XX_CP_RB_WPTR, wptr, BIT(0), false);
+ 		else
+@@ -1641,11 +1644,11 @@
+ 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+ 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+ 	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
+-	int active_submits;
++	int active_submits, ret;
+ 
+ 	adreno_dump_info(gpu);
+ 
+-	if (adreno_gpu->funcs->gx_is_on(adreno_gpu)) {
++	if (pm_runtime_active(gmu->dev) && adreno_gpu->funcs->gx_is_on(adreno_gpu)) {
+ 		/* Sometimes crashstate capture is skipped, so SQE should be halted here again */
+ 		gpu_write(gpu, REG_A6XX_CP_SQE_CNTL, 3);
+ 
+@@ -1692,6 +1695,9 @@
+ 
+ 	/* And the final one from recover worker */
+ 	pm_runtime_put_sync(&gpu->pdev->dev);
++	a6xx_gmu_suspend_smmu(gpu);
++	if (!IS_ERR_OR_NULL(gmu->cxpd))
++		pm_runtime_suspend(gmu->cxpd);
+ 
+ 	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000)))
+ 		DRM_DEV_ERROR(&gpu->pdev->dev, "cx gdsc didn't collapse\n");
+@@ -1700,15 +1706,19 @@
+ 
+ 	pm_runtime_use_autosuspend(&gpu->pdev->dev);
+ 
++	if (gpu->pdev->dev.power.runtime_error)
++		pm_runtime_set_suspended(&gpu->pdev->dev);
++
+ 	if (active_submits)
+ 		pm_runtime_get(&gpu->pdev->dev);
+ 
+-	pm_runtime_get_sync(&gpu->pdev->dev);
++	ret = pm_runtime_get_sync(&gpu->pdev->dev);
+ 
+ 	gpu->active_submits = active_submits;
+ 	mutex_unlock(&gpu->active_lock);
+ 
+-	msm_gpu_hw_init(gpu);
++	if (ret >= 0)
++		msm_gpu_hw_init(gpu);
+ 	a6xx_gpu->hung = false;
+ }
+ 
+diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h	2026-11-12 20:42:46.068717691 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h	2026-11-12 20:45:03.670203087 +0900
+@@ -260,6 +260,7 @@
+ 
+ int a6xx_gmu_resume(struct a6xx_gpu *gpu);
+ int a6xx_gmu_stop(struct a6xx_gpu *gpu);
++void a6xx_gmu_suspend_smmu(struct msm_gpu *gpu);
+ 
+ int a6xx_gmu_wait_for_idle(struct a6xx_gmu *gmu);
+ 
+diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c	2026-11-12 20:42:46.109739170 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c	2026-11-12 20:42:46.116050095 +0900
+@@ -140,6 +140,8 @@
+ 		DRM_DEV_ERROR(gmu->dev,
+ 			"Message %s id %d timed out waiting for response\n",
+ 			a6xx_hfi_msg_id[id], seqnum);
++		gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR,
++			  A6XX_HFI_IRQ_BLOCKED_MSG_MASK);
+ 		return -ETIMEDOUT;
+ 	}
+ 
+diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_preempt.c b/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_preempt.c	2026-11-12 20:42:46.097037406 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_preempt.c	2026-11-12 20:45:46.754938813 +0900
+@@ -175,6 +175,9 @@
+ 	if (gpu->nr_rings == 1)
+ 		return;
+ 
++	if (a6xx_gpu->gmu.hung || gpu->needs_hw_init)
++		return;
++
+ 	/*
+ 	 * Lock to make sure another thread attempting preemption doesn't skip it
+ 	 * while we are still evaluating the next ring. This makes sure the other

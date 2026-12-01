@@ -25,6 +25,26 @@ _enable() {
         mv -f "/etc/pacman.d/hooks/$(basename "$f").tmp" "/etc/pacman.d/hooks/$(basename "$f")" || true
     done
   fi
+  if [ -f /usr/lib/pocknix/overlay-sync/splash.bmp ]; then
+    install -d /usr/share/holodor
+    install -m644 /usr/lib/pocknix/overlay-sync/splash.bmp /usr/share/holodor/splash.bmp.tmp && \
+      mv -f /usr/share/holodor/splash.bmp.tmp /usr/share/holodor/splash.bmp || true
+    if mountpoint -q /flash 2>/dev/null; then
+      mount -o remount,rw /flash 2>/dev/null || true
+      install -d /flash/logo
+      cp -f /usr/share/holodor/splash.bmp /flash/logo/splash.bmp 2>/dev/null || true
+    fi
+  fi
+  # Disable pam_lastlog2.so / pam_systemd_home.so in /etc/pam.d/system-login: pam_lastlog2
+  # opens /var/lib/lastlog/lastlog2.db in synchronous SQLite mode and calls fsync() on every
+  # login, stalling SSH and runuser by 30-50s whenever Steam is writing depots to the SD card.
+  if [ -f /etc/pam.d/system-login ]; then
+    sed -i 's/^\(-.*pam_lastlog2\.so\)/#\1/; s/^\(-.*pam_systemd_home\.so\)/#\1/' /etc/pam.d/system-login 2>/dev/null || true
+  fi
+  # Migrate [pocknix] -> [holodor] repo section name in /etc/pacman.conf on existing installs.
+  if [ -f /etc/pacman.conf ] && grep -q '^\[pocknix\]' /etc/pacman.conf 2>/dev/null; then
+    sed -i 's/^\[pocknix\]/[holodor]/' /etc/pacman.conf 2>/dev/null || true
+  fi
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl enable pocknix-input-check.service >/dev/null 2>&1 || true
   # enable + (re)start: an OTA should pin the next game launched, without a reboot
@@ -36,4 +56,5 @@ _enable() {
   systemctl restart pocknix-volumed.service >/dev/null 2>&1 || true
   systemctl restart pocknix-powerd.service >/dev/null 2>&1 || true
   systemctl restart pocknix-fancontrol.service >/dev/null 2>&1 || true
+  systemctl restart pocknix-lavd.service >/dev/null 2>&1 || true
 }

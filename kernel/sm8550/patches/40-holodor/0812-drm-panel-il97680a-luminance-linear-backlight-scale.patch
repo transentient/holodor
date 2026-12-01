@@ -11,32 +11,38 @@ Subject: [PATCH] drm/panel: il97680a: expose a luminance-linear backlight scale 
 3. Expose only the 120Hz mode (.num_modes = 1) so init_sequence at prepare()
    time and DPU scanout timings never desynchronize into a 60Hz/120Hz mismatch.
 4. Assert reset_gpio on init_sequence failure in il97680a_prepare().
+5. Manage pinfo->backlight and pinfo->enabled directly (matching
+   panel-chipone-icna35xx) instead of setting pinfo->panel.backlight so
+   drm_panel_disable() when docked does not set BL_CORE_FBBLANK and cause
+   il97680a_rpnova_init_sequence() to program 0 brightness on undock.
 
 Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
 ---
 --- a/drivers/gpu/drm/panel/panel-ilitek-il97680a.c
 +++ b/drivers/gpu/drm/panel/panel-ilitek-il97680a.c
-@@ -30,6 +30,7 @@
+@@ -30,6 +30,9 @@
  
  	struct gpio_desc *reset_gpio;
  	struct regulator_bulk_data *supplies;
++	struct backlight_device *backlight;
 +	struct drm_panel_bl_levels bl_levels;
++	bool enabled;
  };
  
  struct panel_desc {
-@@ -84,6 +85,11 @@
+@@ -84,6 +87,11 @@
  static int il97680a_rpnova_init_sequence(struct panel_info *pinfo)
  {
  	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->dsi };
-+	u16 cached = pinfo->panel.backlight ?
-+		     backlight_get_brightness(pinfo->panel.backlight) : 3445;
++	u16 cached = (pinfo->backlight && pinfo->backlight->props.brightness) ?
++		     pinfo->backlight->props.brightness : 3445;
 +	u16 brightness = drm_panel_bl_levels_map(&pinfo->bl_levels, cached);
 +	u8 bl_payload[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 +			    brightness >> 8, brightness & 0xff, 0x00, 0x00 };
  
  	int cur_mode = il97680a_get_current_mode(pinfo);
  	int cur_vrefresh = drm_mode_vrefresh(&pinfo->desc->modes[cur_mode]);
-@@ -111,7 +117,7 @@
+@@ -111,7 +120,7 @@
  	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
  				     0x20);
 -	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
@@ -46,7 +52,7 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  
  	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
  
-@@ -121,6 +126,15 @@
+@@ -121,6 +130,15 @@
  
  	mipi_dsi_msleep(&dsi_ctx, 20);
  
@@ -62,7 +68,7 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  	return dsi_ctx.accum_err;
  }
  
-@@ -153,7 +167,14 @@
+@@ -153,7 +171,14 @@
  
  static struct panel_desc il97680a_rpnova_desc = {
  	.modes = il97680a_rpnova_modes,
@@ -78,7 +84,7 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  	.width_mm = 91,
  	.height_mm = 68,
  	.bpc = 8,
-@@ -192,6 +213,7 @@
+@@ -192,17 +217,28 @@
  
  	ret = pinfo->desc->init_sequence(pinfo);
  	if (ret < 0) {
@@ -86,7 +92,36 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  		regulator_bulk_disable(ARRAY_SIZE(panel_supplies), pinfo->supplies);
  		dev_err(panel->dev, "failed to initialize panel: %d\n", ret);
  		return ret;
-@@ -285,10 +307,55 @@
+ 	}
+ 
+ 	return 0;
+ }
+ 
++static int il97680a_enable(struct drm_panel *panel)
++{
++	struct panel_info *pinfo = to_panel_info(panel);
++
++	pinfo->enabled = true;
++
++	return 0;
++}
++
+ static int il97680a_disable(struct drm_panel *panel)
+ {
+ 	struct panel_info *pinfo = to_panel_info(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->dsi };
+ 
++	pinfo->enabled = false;
+ 	pinfo->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+@@ -279,6 +316,7 @@
+ }
+ 
+ static const struct drm_panel_funcs il97680a_panel_funcs = {
++	.enable = il97680a_enable,
+ 	.disable = il97680a_disable,
+ 	.prepare = il97680a_prepare,
+ 	.unprepare = il97680a_unprepare,
+@@ -286,10 +324,60 @@
  	.get_orientation = il97680a_get_orientation,
  };
  
@@ -138,12 +173,17 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  	struct mipi_dsi_device *dsi = bl_get_data(bl);
 -	u16 brightness = backlight_get_brightness(bl);
 +	struct panel_info *pinfo = mipi_dsi_get_drvdata(dsi);
-+	u16 brightness = drm_panel_bl_levels_map(&pinfo->bl_levels,
-+						 backlight_get_brightness(bl));
++	u16 brightness;
  	int ret;
  
++	if (!pinfo->enabled)
++		return 0;
++
++	brightness = drm_panel_bl_levels_map(&pinfo->bl_levels,
++					     backlight_get_brightness(bl));
++
  	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-@@ -301,18 +368,7 @@
+@@ -301,18 +388,7 @@
  
  static int il97680a_bl_get_brightness(struct backlight_device *bl)
  {
@@ -163,7 +203,7 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  }
  
  static const struct backlight_ops il97680a_bl_ops = {
-@@ -327,6 +383,7 @@
+@@ -327,6 +403,7 @@
  		.type = BACKLIGHT_RAW,
  		.brightness = 3445,
  		.max_brightness = 3445,
@@ -171,16 +211,23 @@ Ported from ArmadaOS / PortareOS (0106, 1130) + Holodor 1021/0822.
  	};
  
  	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
-@@ -369,6 +426,12 @@
+@@ -369,9 +446,15 @@
  
  	pinfo->panel.prepare_prev_first = true;
  
+-	pinfo->panel.backlight = il97680a_create_backlight(dsi);
+-	if (IS_ERR(pinfo->panel.backlight))
+-		return dev_err_probe(dev, PTR_ERR(pinfo->panel.backlight),
 +	ret = drm_panel_bl_levels_init(&pinfo->bl_levels, dev,
 +				       il97680a_bl_levels,
 +				       ARRAY_SIZE(il97680a_bl_levels), 13, 3445);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "Failed to build backlight levels\n");
 +
- 	pinfo->panel.backlight = il97680a_create_backlight(dsi);
- 	if (IS_ERR(pinfo->panel.backlight))
- 		return dev_err_probe(dev, PTR_ERR(pinfo->panel.backlight),
++	pinfo->backlight = il97680a_create_backlight(dsi);
++	if (IS_ERR(pinfo->backlight))
++		return dev_err_probe(dev, PTR_ERR(pinfo->backlight),
+ 				     "Failed to create backlight\n");
+ 
+ 	drm_panel_add(&pinfo->panel);
+

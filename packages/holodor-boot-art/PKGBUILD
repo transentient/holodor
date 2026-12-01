@@ -16,11 +16,11 @@
 # holds the logo and plymouth's quit transition does the fade.
 pkgname=holodor-boot-art
 pkgver=1.0.0
-pkgrel=2  # 2: preload all frames before playback (no stutter from SD); previous: lazy frames
+pkgrel=3  # 3: install CC-BY-4.0 attribution to /usr/share/licenses/holodor-boot-art/; 2: preload all frames before playback (no stutter from SD); previous: lazy frames
 pkgdesc="Holodor plymouth boot theme (pixel-art cutscene by ssalmon_px)"
 arch=('any')
 url="https://github.com/transentient/holodor"
-license=('custom')
+license=('CC-BY-4.0')
 provides=('pocknix-boot-art')
 conflicts=('pocknix-boot-art')
 replaces=('pocknix-boot-art')   # commissioned art; originals in repo assets/boot-cutscene
@@ -40,4 +40,10 @@ package() {
   for f in "${srcdir}"/frame-*.png; do
     install -Dm644 "${f}" "${t}/${f##*/}"
   done
+  install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
+  cat > "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE" <<'EOF'
+Holodor pixel-art boot cutscene and wordmark by ssalmon (@ssalmon_px, https://ko-fi.com/ssalmon).
+Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+EOF
 }

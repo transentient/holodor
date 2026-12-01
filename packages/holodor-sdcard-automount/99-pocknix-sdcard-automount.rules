@@ -10,5 +10,14 @@
 #
 # Matching ENV{ID_FS_USAGE}=="filesystem" with KERNEL=="mmcblk[0-9]*" covers both standard
 # partitioned cards (mmcblk0p1) and unpartitioned "superfloppy" exFAT cards (mmcblk0).
+# Never auto-mount or expose Holodor/Pocknix/Armada OS installer or root partitions to udisks2/Steam:
+#   - 706f636b-6e69-7830-* are the deterministic Holodor SD boot/root PARTUUIDs.
+#   - HOLODOR_ROOT / POCKNIX_ROOT / ARMADA_ROOT are OS root filesystems, never user media cards.
+SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", ACTION!="remove", ENV{ID_PART_ENTRY_UUID}=="706f636b-6e69-7830-*", ENV{UDISKS_IGNORE}="1", GOTO="holodor_sdcard_automount_end"
+SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", ACTION!="remove", ENV{ID_FS_LABEL}=="HOLODOR_ROOT|POCKNIX_ROOT|ARMADA_ROOT", ENV{UDISKS_IGNORE}="1", GOTO="holodor_sdcard_automount_end"
+SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", ACTION!="remove", ENV{ID_PART_ENTRY_NAME}=="HOLODOR_ROOT|POCKNIX_ROOT|ARMADA_ROOT", ENV{UDISKS_IGNORE}="1", GOTO="holodor_sdcard_automount_end"
+
 ACTION=="add",    SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}=="ext4|exfat|vfat", RUN{program}+="/usr/bin/systemd-run --no-block /usr/lib/hwsupport/sdcard-mount.sh add %k"
 ACTION=="remove", SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", RUN{program}+="/usr/bin/systemd-run --no-block /usr/lib/hwsupport/sdcard-mount.sh remove %k"
+
+LABEL="holodor_sdcard_automount_end"

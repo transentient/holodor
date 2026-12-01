@@ -1,14 +1,14 @@
 # DXVK 2.7 donor that pocknix-proton-prep swaps into downloaded Valve ARM Protons on
 # POCKNIX_GPU_DXVK3=no boards (rationale: prep's apply_proton). Valve Proton 11's own
-# 2.7.1-467, dlls follow wine lineage (provenance: proton-ge-dxvk2/README.provenance).
-# Publish to the sm8250 repo ONLY; delivered by the pocknix-device-sm8250 dep edge.
+# 2.7.1-467, dlls follow wine/DXVK zlib lineage (https://github.com/doitsujin/dxvk).
+# Publish to the sm8250 repo ONLY; delivered by the holodor-device-sm8250 dep edge.
 pkgname=holodor-dxvk2-donor
 _donor=dxvk-arm64-2.7.1-467-valve-proton11
 pkgver=2.7.1.467
 pkgrel=1
 pkgdesc="Valve Proton 11 DXVK 2.7.1-467 donor dlls for a6xx (no storageBuffer8BitAccess)"
 arch=('aarch64')
-url="https://github.com/transentient/holodor"
+url="https://github.com/doitsujin/dxvk"
 license=('zlib')
 provides=('pocknix-dxvk2-donor')
 conflicts=('pocknix-dxvk2-donor')
@@ -22,4 +22,11 @@ package() {
   # Tarball extracts to dxvk/ (a complete files/lib/wine/dxvk directory).
   mkdir -p "${pkgdir}/usr/share/pocknix-steam"
   cp -a "${srcdir}/dxvk" "${pkgdir}/usr/share/pocknix-steam/dxvk2-donor"
+  install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
+  cat > "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE" <<'EOF'
+DXVK 2.7.1-467 (Valve Proton 11 ARM64 build)
+Copyright (c) 2017-2025 Philip Rebohle, Joshua Ashton, and contributors
+Source: https://github.com/ValveSoftware/dxvk / https://github.com/doitsujin/dxvk
+Licensed under the zlib/libpng license.
+EOF
 }

@@ -12,6 +12,7 @@ Pick your device at **[holodor.bonesaw.com](https://holodor.bonesaw.com)**. Each
 | Device | Install guide | What runs well |
 |---|---|---|
 | AYN Odin 3 | [INSTALL-odin3.md](INSTALL-odin3.md) | [games tested](docs/games-odin3.md) |
+| Retroid Pocket Nova | [INSTALL-odin3.md](INSTALL-odin3.md) | [games tested](docs/games-rpnova.md) |
 | Retroid Pocket 5 | [INSTALL-rp5.md](INSTALL-rp5.md) | [games tested](docs/games-rp5.md) |
 
 Holodor takes Valve's Holo Core (the official ARM64 SteamOS userland) and mashes it up with the ROCKNIX mainline kernel so it actually runs on Qualcomm chips. It boots straight into Steam Big Picture, leaving your Android partition intact. The build system is set up to add more Snapdragon devices later.
@@ -57,7 +58,7 @@ I found s.salmon on /r/pixelart. It was a great experience working with them! Th
 | Wi-Fi (with post-sleep self-healing) | ✅ Supported |
 | Suspend/resume | ✅ Works reliably, even in-game; standby drain under 0.5%/hr |
 | Screen refresh (RP5): 60 Hz by default, 120 Hz per game | ✅ Follows the frame limit |
-| Power profiles, fan curves, per-game tweaks | ✅ Pocknix Control in Quick Access |
+| Power profiles, fan curves, per-game tweaks | ✅ Holodor Control in Quick Access |
 | On-screen keyboard in Desktop Mode | ✅ Icon on the panel |
 | Updates | ✅ Through Steam's Settings, or `pacman -Syu` |
 | Battery charge limit setting | Experimental - might still charge to 100% |
@@ -71,14 +72,14 @@ I found s.salmon on /r/pixelart. It was a great experience working with them! Th
 - Holodor runs Valve's ARM64 Steam client, which Valve builds for its own hardware (the Steam Frame) and does not support anywhere else. Bugs in the client itself, as opposed to in Holodor, may stay unfixed; Valve closes ARM reports on its tracker as unsupported.
 - Kernel-level anti-cheat (EAC, BattlEye) doesn't work. This is an ARM-wide problem that Valve is still figuring out.
 - The Steam overlay glitches out in some heavier games. There's a workaround included; working on a real fix.
-- Decky Loader may offer you its own update. Decline it. Decky updates arrive through Pocknix Control's Updater with everything else.
+- Decky Loader may offer you its own update. Decline it. Decky updates arrive through Holodor Control's Updater with everything else.
 - Steam needs free space to install games; keep a few GB spare on the drive or installs can stall the device.
 
 ## Installation
 
 Read the guide for your device: **[AYN Odin 3](INSTALL-odin3.md)** or **[Retroid Pocket 5](INSTALL-rp5.md)**.
 
-**TL;DR:** Write the image to an SD card. From Android, run the two scripts on the card: one backs up your stock bootloader (keep that backup!), the other installs the ROCKNIX boot menu. Boot from the SD card to try Holodor. If you like it, run the Holodor Installer app in desktop mode, and this will deploy Holodor to internal storage alongside Android. The guide also covers going back to stock.
+**TL;DR:** Write the image to an SD card. From Android, run the two scripts on the card: one backs up your stock bootloader (keep that backup!), the other installs the Holodor boot menu. Boot from the SD card to try Holodor. If you like it, run the Holodor Installer app in desktop mode, and this will deploy Holodor to internal storage alongside Android. The guide also covers going back to stock.
 
 ## Building from Source
 
@@ -111,6 +112,6 @@ This project stands on the shoulders of giants. Thanks to:
 
 ## License
 
-GPL-2.0 (see [LICENSE](LICENSE)); OpenABL bootloader components are GPL-3.0-or-later (see [LICENSE.GPL3](LICENSE.GPL3) and [transentient/OpenABL](https://github.com/transentient/OpenABL)). Boot art by **ssalmon** (CC-BY 4.0).
+GPL-2.0 (see [LICENSE](LICENSE)); OpenABL bootloader components (`abl_signed-SM8250.elf`, `abl_signed-SM8550.elf`, `abl_signed-SM8750.elf`) are GPL-3.0-or-later (see [LICENSE.GPL3](LICENSE.GPL3), [`scripts/holodor-openabl-v1.1.patch`](scripts/holodor-openabl-v1.1.patch), and [transentient/OpenABL](https://github.com/transentient/OpenABL); both `LICENSE.GPL3` and `holodor-openabl-v1.1.patch` are also bundled alongside the binaries in `/flash/holodor_abl/` on every SD image). Boot art, `OpenABL` wordmark, and app icon by **ssalmon** (CC-BY 4.0).
 
 *Disclaimer: Not affiliated with Valve or AYN. Steam is Valve's trademark. Installing to internal storage will factory-reset your Android partition. Flash at your own risk.*

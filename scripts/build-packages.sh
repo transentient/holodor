@@ -29,7 +29,7 @@ else
   TARBALL="${CACHE_DIR}/${ALARM_TARBALL}"
   TARBALL_URL="${ALARM_MIRROR}/${ALARM_TARBALL}"
 fi
-REPO_DB="pocknix.db.tar.gz"
+REPO_DB="holodor.db.tar.gz"
 
 cleanup() { chroot_umount "${BROOT}" 2>/dev/null || true
             mountpoint -q "${BROOT}/localrepo" && umount "${BROOT}/localrepo" 2>/dev/null || true; }
@@ -69,17 +69,20 @@ setup_chroot() {
   printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > "${BROOT}/etc/sudoers.d/builder"
   chmod 0440 "${BROOT}/etc/sudoers.d/builder"
 
-  # Local [pocknix] repo so a package can depend on another locally-built one
-  # (e.g. pocknix-steam -> gamescope, gtk2). Points at the bind-mounted /localrepo.
+  # Local [holodor] repo so a package can depend on another locally-built one
+  # (e.g. holodor-steam -> gamescope, gtk2). Points at the bind-mounted /localrepo.
   # SigLevel Never, same reason as build-image.sh's append_local_repo: make publish signs
   # the localrepo db in place, so Optional TrustAll dies on the unknown key when makepkg -s
   # installs a locally-built dep (first bitten by proton-cachyos -> pocknix-steam). The
   # sed branch repairs REUSED chroots that were created with the old stanza.
-  if ! grep -q '^\[pocknix\]' "${BROOT}/etc/pacman.conf"; then
-    printf '\n[pocknix]\nSigLevel = Never\nServer = file:///localrepo\n' \
+  if grep -q '^\[pocknix\]' "${BROOT}/etc/pacman.conf"; then
+    sed -i 's/^\[pocknix\]/[holodor]/' "${BROOT}/etc/pacman.conf"
+  fi
+  if ! grep -q '^\[holodor\]' "${BROOT}/etc/pacman.conf"; then
+    printf '\n[holodor]\nSigLevel = Never\nServer = file:///localrepo\n' \
       >> "${BROOT}/etc/pacman.conf"
   else
-    sed -i '/^\[pocknix\]/,/^\[/{s/^SigLevel = Optional TrustAll$/SigLevel = Never/;}' \
+    sed -i '/^\[holodor\]/,/^\[/{s/^SigLevel = Optional TrustAll$/SigLevel = Never/;}' \
       "${BROOT}/etc/pacman.conf"
   fi
 }
@@ -180,6 +183,31 @@ Update one to match the other."
       fi
     fi
   ;; esac
+  # Drift guard: holodor-bsp-common dual-maintains overlay-sync files with overlay/, and
+  # build-sd-image.sh rsyncs overlay/ over the installed rootfs. Fail immediately if
+  # overlay/ carries an unsynced copy or shadows a directly-installed bsp-common binary.
+  if [ "${name}" = "holodor-bsp-common" ] && [ -d "${POCKNIX_ROOT}/overlay" ]; then
+    local ov="${POCKNIX_ROOT}/overlay" ob ou
+    for ob in pocknix-slot-successful pocknix-boot-target pocknix-power-mode pocknix-input-check pocknix-resume-recover; do
+      [ ! -e "${ov}/usr/local/bin/${ob}" ] \
+        || die "${name}: ${ov}/usr/local/bin/${ob} shadows a directly-packaged binary in holodor-bsp-common — remove it from overlay/."
+    done
+    for ob in pocknix-powerd pocknix-fancontrol pocknix-fan-mode pocknix-lavd-mode \
+              pocknix-fex-binfmt pocknix-gamescope-rt pocknix-volumed pocknix-diag \
+              pocknix-update pocknix-install-internal pocknix-uninstall-internal \
+              pocknix-installer-gui pocknix-restore-stock-abl; do
+      if [ -f "${ov}/usr/local/bin/${ob}" ] && ! cmp -s "${pkgdir}/${ob}" "${ov}/usr/local/bin/${ob}"; then
+        die "${name}: ${ob} drifted between packages/holodor-bsp-common/ and overlay/usr/local/bin/."
+      fi
+    done
+    for ou in pocknix-powerd.service pocknix-fancontrol.service pocknix-fex-binfmt.service \
+              pocknix-gamescope-rt.service pocknix-lavd.service pocknix-volumed.service \
+              pocknix-diag.service; do
+      if [ -f "${ov}/etc/systemd/system/${ou}" ] && ! cmp -s "${pkgdir}/${ou}" "${ov}/etc/systemd/system/${ou}"; then
+        die "${name}: ${ou} drifted between packages/holodor-bsp-common/ and overlay/etc/systemd/system/."
+      fi
+    done
+  fi
   # Persistent source cache: SRCDEST lives OUTSIDE the per-package build dir (which is wiped
   # every run), so makepkg downloads each source ONCE and reuses it. File sources (e.g.
   # fex-emu's pinned x86 sysroot .pkg.tar.zst, ~70 MB) are kept by name; the git source becomes
@@ -239,7 +267,7 @@ Update one to match the other."
   # has no generated locales, and bsdtar warns on every tar op otherwise.
   local addlist=""
   for p in "${built_pkgs[@]}"; do addlist+=" $(basename "${p}")"; done
-  chroot "${BROOT}" bash -lc "cd /localrepo && LC_ALL=C repo-add -q ${REPO_DB}${addlist}"
+  chroot "${BROOT}" bash -lc "cd /localrepo && LC_ALL=C repo-add -q ${REPO_DB}${addlist} && ln -sf ${REPO_DB} pocknix.db.tar.gz && ln -sf holodor.db pocknix.db && ln -sf holodor.files.tar.gz pocknix.files.tar.gz && ln -sf holodor.files pocknix.files"
 }
 
 main() {
@@ -263,12 +291,12 @@ main() {
   # local deps (holodor-steam -> gamescope, gtk2) from the [pocknix] repo as we go.
   mkdir -p "${BROOT}/localrepo"
   mount --bind "${LOCALREPO}" "${BROOT}/localrepo"
-  # Initialize the [pocknix] db so the repo is valid even on the first/partial run
+  # Initialize the [holodor] db so the repo is valid even on the first/partial run
   # (one full re-add; per-package registration during the run adds only new artifacts).
   if ls "${LOCALREPO}"/*.pkg.tar.* >/dev/null 2>&1; then
-    chroot "${BROOT}" bash -lc "cd /localrepo && LC_ALL=C repo-add -q ${REPO_DB} \$(ls *.pkg.tar.* | grep -v '\.sig\$')" >/dev/null 2>&1
+    chroot "${BROOT}" bash -lc "cd /localrepo && LC_ALL=C repo-add -q ${REPO_DB} \$(ls *.pkg.tar.* | grep -v '\.sig\$') && ln -sf ${REPO_DB} pocknix.db.tar.gz && ln -sf holodor.db pocknix.db && ln -sf holodor.files.tar.gz pocknix.files.tar.gz && ln -sf holodor.files pocknix.files" >/dev/null 2>&1
   else
-    chroot "${BROOT}" bash -lc "cd /localrepo && tar -czf ${REPO_DB} -T /dev/null && ln -sf ${REPO_DB} pocknix.db"
+    chroot "${BROOT}" bash -lc "cd /localrepo && tar -czf ${REPO_DB} -T /dev/null && ln -sf ${REPO_DB} holodor.db && ln -sf ${REPO_DB} pocknix.db"
   fi
 
   # Build a package (build_one registers its artifacts in [pocknix] so later packages

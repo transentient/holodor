@@ -17,52 +17,53 @@ A quick heads-up about your first boot: Holodor will download Steam and let it u
 * An **AYN Odin 3**.
 * A **microSD card** (32 GB or larger). The bootloader can be surprisingly picky about SD cards. For instance, I found that a couple of newer Silicon Power A2 cards wouldn't work at all. Part II, step 8 will help you confirm if your card is compatible.
 * A PC with an SD card reader.
-* The Holodor image: [holodor-odin3-20261002b-seedless.img.zst](https://holodor.bonesaw.com/holodor-odin3-20261002b-seedless.img.zst) (3.1 GB) and its checksum file [holodor-odin3-20261002b-seedless.img.zst.sha256](https://holodor.bonesaw.com/holodor-odin3-20261002b-seedless.img.zst.sha256).
+* The Holodor image: `holodor-odin3-<build>-seedless.img.zst` (3.4 GB) and its checksum file, from [holodor.bonesaw.com](https://holodor.bonesaw.com). The file name contains `odin3`; a file named `rp5` is for a different device and will not boot on the Odin 3.
 
 ---
 
 ## Part I - Write the Odin 3 SD card
 
-1. Download both the Odin 3 [image](https://holodor.bonesaw.com/holodor-odin3-20261002b-seedless.img.zst) (the file name contains `odin3`; a file named `rp5` is for a different device) and the [checksum file](https://holodor.bonesaw.com/holodor-odin3-20261002b-seedless.img.zst.sha256) into the same folder on your PC.
+1. Download both the Odin 3 image and its checksum file from [holodor.bonesaw.com](https://holodor.bonesaw.com) into the same folder on your PC.
 2. Verify the download:
-    * **Linux or Mac:** Run `sha256sum -c holodor-odin3-20261002b-seedless.img.zst.sha256`
-    * **Windows:** Run `certutil -hashfile holodor-odin3-20261002b-seedless.img.zst SHA256` and visually compare the output to the contents of the checksum file.
+    * **Linux or Mac:** Run `sha256sum -c holodor-odin3-<build>-seedless.img.zst.sha256`
+    * **Windows:** Run `certutil -hashfile holodor-odin3-<build>-seedless.img.zst SHA256` and visually compare the output to the contents of the checksum file.
 3. Write the image to your SD card.
     * **Linux or Mac:** Run `zstd -d holodor-*.img.zst`, and then `sudo dd if=holodor-*.img of=/dev/sdX bs=4M conv=fsync status=progress`. Please triple-check your `/dev/sdX` path, as this command will entirely erase the target disk!
     * **Windows:** Decompress the file (7-Zip 24.01 or newer, or PeaZip, opens `.zst`), then write the `.img` using Rufus or balenaEtcher. USBImager can write the `.img.zst` directly without decompressing.
     * If your flashing tool asks to verify the write, it is a good idea to let it do so.
-4. Once finished, your PC will show a small new partition on the SD card containing a folder named `rocknix_abl`. Leave this right where it is; you will need it for Part II.
+4. Once finished, your PC will show a small new partition on the SD card containing a folder named `holodor_abl`. Leave this right where it is; you will need it for Part II.
 
 ---
 
 ## Part II - Set up the Odin 3 boot menu (one time, from stock Android)
 
-This step flashes the ROCKNIX bootloader, giving you a handy menu at startup to choose between Android, Linux from the SD card, or Linux from internal storage. It only replaces two tiny bootloader partitions, and we will back those up first. Your Android system is not wiped or modified here.
+This step flashes the Holodor bootloader (based on OpenABL), giving you a handy menu at startup to choose between Android, Linux from the SD card, or Linux from internal storage. It only replaces two tiny bootloader partitions, and we will back those up first. Your Android system is not wiped or modified here.
 
 1. First, remove your Google account: go to **Settings** > **Passwords, passkeys & accounts** > **[your account]** > **Remove account**. Next, remove your screen lock: **Settings** > **Security** > **Screen lock** > **None**.
     * *Why?* If these are left on, Android's security features will lock you out after the factory reset in Part IV. You can easily add them back after Holodor is fully installed.
 2. If Android prompts you for a system update, politely decline it. Android updates tend to break dual-boot setups.
 3. Insert the prepared SD card into your Odin 3 while Android is running. If it asks how to use the card, select portable storage.
-4. Open the Android **Files** app, navigate to the SD card, and copy the entire `rocknix_abl` folder over to the top level of your **Internal storage**.
-5. Back up your bootloader: Go to **Settings** > **Odin settings** (near the bottom, under "Google") > scroll to the bottom > **Run script as Root** > `Internal storage/rocknix_abl/backup_abl.sh`.
-    * *Important:* The script runner will always tell you it succeeded, even if it failed. You must manually check! Open the Files app and ensure the `rocknix_abl` folder on the SD card now contains `abl_a.img` and `abl_b.img` (about 1 MB each).
+4. Open the Android **Files** app, navigate to the SD card, and copy the entire `holodor_abl` folder over to the top level of your **Internal storage**.
+5. Back up your bootloader: Go to **Settings** > **Odin settings** (near the bottom, under "Google") > scroll to the bottom > **Run script as Root** > `Internal storage/holodor_abl/backup_abl.sh`.
+    * *Important:* The script runner will always tell you it succeeded, even if it failed. You must manually check! Open the Files app and ensure the `holodor_abl` folder on the SD card now contains `abl_a.img` and `abl_b.img` (about 1 MB each).
     * Copy those two specific files to your PC for safekeeping. There is nowhere else on the internet to download a stock Odin 3 bootloader.
     * Please do not edit the scripts, and be careful not to tap "Enter setup wizard" by mistake.
-6. Flash the new bootloader: Go back to **Run script as Root** > `flash_abl.sh`.
-7. Power off the device (hold the Power button, select Power off, and wait ten seconds). Then, hold **Volume Down** and press **Power**. You should see a text-based boot menu. If Android boots up normally instead, just repeat step 6.
-8. In the new boot menu, open **System Stats**. If it lists your SD card, your card is compatible! If it says no card is inserted, unfortunately, that specific card cannot be booted from. You will need to repeat Part I with a different card (older or slower cards usually work best). If you see a device model setting in the menu, make sure it is set to **AYN Odin 3**.
+6. Flash the new bootloader: Go back to **Run script as Root** > `flash_abl.sh`. You can also optionally tap `BootHolodor.apk` inside `holodor_abl` in the Files app to install a one-tap **Holodor** launcher icon in Android.
+7. Power off the device (hold the Power button, select Power off, and wait ten seconds). Then, hold **Volume Up** and press **Power** (or simply tap the **Holodor** app in Android if you installed `BootHolodor.apk`). You should see the graphical OpenABL boot menu, which you can navigate with the D-Pad and A/B buttons (or Volume keys and Power). Note: holding **Volume Down** + **Power** enters Fastboot rescue mode.
+8. In the boot menu, open **System Stats**. If it lists your SD card, your card is compatible! If it says no card is inserted, unfortunately, that specific card cannot be booted from. You will need to repeat Part I with a different card (older or slower cards usually work best). Make sure the device model setting is set to **AYN Odin 3**.
 9. Turn off Android updates: Select **boot mode Android** in the menu, start the device, and run the `disable_android_updates.sh` script using the same "Run script as Root" method from step 5. (If you ever need them back, `enable_android_updates.sh` is there for you). The **System update** entry under Settings > System stays: that one is Google's and cannot install AYN firmware. The script disables AYN's own updater, which is the one that would break dual boot.
 
-*To boot Android at any time going forward: open the boot menu, set the boot mode to Android, and hit start.*
+*Switching between Holodor and Android at any time: in Steam, open **Steam menu** > **Power** > **Boot to Android**. From Android, tap the **Holodor** app (from `BootHolodor.apk`) or hold **Volume Up** while powering on to open the boot menu.*
 
 ---
 
 ## Part III - First boot of the Odin 3 from the SD card
 
-1. Hold **Volume Down** and press **Power**. In the boot menu, set the boot mode to **Linux**. If there is a boot source setting, make sure it is set to **SD card**. Select Start.
-2. Be patient. After the initial boot art, the screen will go dark for up to two minutes while the file system prepares the card. Please do not press the power button during this time. If absolutely nothing happens after three full minutes, hold Power for fifteen seconds to shut down, then try booting again.
-3. The device needs an internet connection to download Steam. You can provide this in one of two ways:
-    * **wifi.txt (Recommended):** Put the SD card back in your PC's card reader. You will see one accessible drive (the one with the `rocknix_abl` folder). Create a simple text file named `wifi.txt` there, and type in:
+1. Tap the **Holodor** app in Android, or hold **Volume Up** and press **Power** to open the boot menu, set the boot mode to **Linux** and the boot source to **SD card**, and start.
+2. Be patient. After the initial boot art, the screen will go dark briefly while the file system prepares the card. Please do not press the power button during this time. If absolutely nothing happens after three full minutes, hold Power for fifteen seconds to shut down, then try booting again.
+3. The device needs an internet connection on first boot to download Steam. You have three ways to connect:
+    * **On-screen Wi-Fi picker (Easiest):** Just boot! Right after the boot animation, Holodor opens a controller-friendly Wi-Fi screen with an on-screen keyboard so you can pick your network and type your password directly on the Odin 3.
+    * **wifi.txt:** Put the SD card back in your PC's card reader. You will see one accessible drive (the one with the `holodor_abl` folder). Create a simple text file named `wifi.txt` there, and type in:
       ```text
       ssid=YourNetworkName
       password=YourWifiPassword
@@ -74,7 +75,7 @@ This step flashes the ROCKNIX bootloader, giving you a handy menu at startup to 
 5. Sign in to Steam. Immediately after you sign in, Steam will update itself. The menus will feel laggy and the storage will grind for about 10 to 20 minutes. Just give it some time to finish.
 6. You made it! You are now in Steam. Your controls, sound, and rumble are fully functional. A short press of the Power button will put the device to sleep.
 
-*Custom Settings:* If you want to adjust the thumbstick RGB (which is off by default), fan curves, power profiles, experimental charge limits, or Frame Insertion, you can find all of these in **Quick Access > Decky > Pocknix Control**. (Note: Frame Insertion requires you to have the paid Steam app 'Lossless Scaling' installed on the device).
+*Custom Settings:* If you want to adjust the thumbstick RGB (which is off by default), fan curves, power profiles, experimental charge limits, or Frame Insertion, you can find all of these in **Quick Access > Decky > Holodor Control**. (Note: Frame Insertion requires you to have the paid Steam app 'Lossless Scaling' installed on the device).
 
 ---
 
@@ -88,11 +89,11 @@ This installer cleanly shrinks Android's data partition to make room for Holodor
 4. Select **Install Holodor to internal storage**. You will be asked how much space to leave for Android (32 GB is a very sensible minimum). If the installer asks if you want to clear Android's account marker, say yes.
 5. Confirm your choices and wait 20 to 30 minutes. Please do not power off the device during this process.
 6. Once it finishes, power off the device completely. Remove the SD card, then power it back on. Holodor will now boot directly from your blazing fast internal storage.
-7. Turn off Android updates again. The factory reset in step 5 re-enabled them and wiped the `rocknix_abl` folder from Internal storage. Boot Android from the boot menu, finish its first-time setup, then repeat Part II steps 4 and 9: copy `rocknix_abl` from the SD card to Internal storage and run `disable_android_updates.sh`.
+7. Turn off Android updates again. The factory reset in step 5 re-enabled them and wiped the `holodor_abl` folder from Internal storage. Boot Android from the boot menu, finish its first-time setup, then repeat Part II steps 4 and 9: copy `holodor_abl` from the SD card to Internal storage and run `disable_android_updates.sh`.
 
 Keep that SD card safe! It is your permanent rescue system. Removing Holodor or restoring the stock bootloader in the future is handled directly from that card.
 
-*To boot Android after doing this:* Hold **Volume Down** while powering on and select **Android** in the boot menu. Android will run its first-time setup again. Until you have done step 7, decline any Android system updates.
+*To boot Android after doing this:* Open **Steam menu** > **Power** > **Boot to Android** (or hold **Volume Up** while powering on and select **Android** in the boot menu). Android will run its first-time setup again. Until you have done step 7, decline any Android system updates.
 
 ---
 
@@ -101,7 +102,7 @@ Keep that SD card safe! It is your permanent rescue system. Removing Holodor or 
 Since you already have the custom boot menu installed, you get to skip almost all of Part II (except for step 9, which you should do if you haven't turned off Android updates yet).
 
 1. Complete Part I to write the image to your SD card.
-2. Copy your stock bootloader backup to the new Holodor card. Grab `abl_a.img` and `abl_b.img` from the `rocknix_abl/SM8750` folder on your old Armada/ROCKNIX card (or from your PC backup) and drop them into the `rocknix_abl` folder on the new Holodor card.
+2. Copy your stock bootloader backup to the new Holodor card. Grab `abl_a.img` and `abl_b.img` from the `rocknix_abl/SM8750` folder on your old Armada/ROCKNIX card (or from your PC backup) and drop them into the `holodor_abl` folder on the new Holodor card.
 3. Complete Part III. When in the boot menu, ensure you manually set the boot source to **SD card**, otherwise your old internal Armada or ROCKNIX system will boot instead.
 4. To install Holodor to your internal storage in place of Armada/ROCKNIX, proceed to Part IV. The installer will automatically detect your old setup and offer a **Replace with Holodor** option. This will erase the old Linux install and take over its space. Your Android partition will not be resized or reset during this swap! (Just remember to back up any game saves from your old install first).
 

@@ -1,0 +1,116 @@
+#!/bin/sh
+# pocknix-shutdown-splash — hold the static Holodor wordmark cleanly in /dev/fb0
+# with tty1 locked in KD_GRAPHICS across reboot, poweroff, and halt.
+#
+# Why we do NOT spawn `plymouthd --mode=reboot/shutdown` on Holodor:
+# 1. Holodor runs without a shutdown initramfs (/run/initramfs/shutdown absent), so
+#    plymouth-switch-root-initramfs.service is skipped and systemd-shutdown sends
+#    SIGTERM to plymouthd right before hardware reset. On SIGTERM, plymouthd restores
+#    tty1 to KD_TEXT and tears down DRM, flashing console text right before reset.
+# 2. When plymouthd starts in reboot/shutdown mode, it sends SIGRTMIN+20 to PID 1,
+#    which overrides ShowStatus=no and pours "[  OK  ] Stopped ..." lines into tty1.
+# 3. Upstream plymouth-reboot.service waits After=getty@tty1.service (~1.1 s after
+#    gamescope exits and libseat restores tty1 to KD_TEXT).
+#
+# Instead, this oneshot starts immediately when reboot/poweroff/halt begins, waits in
+# 10 ms polls for the Wayland compositor to release DRM/tty1, locks tty1 in KD_GRAPHICS,
+# and blits /run/holodor-fb-logo.raw (pre-rendered at boot, with an on-the-fly fallback)
+# directly into /dev/fb0 — leaving zero daemon alive for systemd-shutdown to SIGTERM.
+
+dmesg -n 1 2>/dev/null || true
+
+logo_raw=/run/holodor-fb-logo.raw
+if [ ! -s "$logo_raw" ] && [ -e /dev/fb0 ] && \
+   [ -r /usr/share/plymouth/themes/holodor/frame-34.png ] && \
+   command -v ffmpeg >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  python3 - "$logo_raw" >/dev/null 2>&1 <<'PY' || true
+import os, subprocess, sys
+out_path = sys.argv[1]
+try:
+    fb_w, fb_h = map(int, open("/sys/class/graphics/fb0/virtual_size").read().strip().split(","))
+    stride = int(open("/sys/class/graphics/fb0/stride").read().strip())
+    bpp = int(open("/sys/class/graphics/fb0/bits_per_pixel").read().strip())
+    if bpp != 32:
+        sys.exit(0)
+    try:
+        rot = int(open("/sys/class/graphics/fbcon/rotate").read().strip())
+    except OSError:
+        rot = 0
+    log_w, log_h = (fb_h, fb_w) if rot in (1, 3) else (fb_w, fb_h)
+    vf = [
+        f"scale={log_w}:{log_h}:force_original_aspect_ratio=decrease:flags=neighbor",
+        f"pad={log_w}:{log_h}:(ow-iw)/2:(oh-ih)/2:black",
+    ]
+    if rot == 3:
+        vf.append("transpose=2")
+    elif rot == 1:
+        vf.append("transpose=1")
+    elif rot == 2:
+        vf.append("hflip,vflip")
+    vf.append("format=bgra")
+    p = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", "/usr/share/plymouth/themes/holodor/frame-34.png",
+         "-vf", ",".join(vf), "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"],
+        capture_output=True, check=True,
+    )
+    raw = p.stdout
+    row_bytes = fb_w * 4
+    if len(raw) != row_bytes * fb_h:
+        sys.exit(0)
+    tmp = out_path + ".tmp"
+    with open(tmp, "wb") as f:
+        if stride == row_bytes:
+            f.write(raw)
+        else:
+            pad = b"\x00" * (stride - row_bytes)
+            mv = memoryview(raw)
+            for y in range(fb_h):
+                f.write(mv[y * row_bytes : (y + 1) * row_bytes])
+                f.write(pad)
+    os.replace(tmp, out_path)
+except Exception:
+    pass
+PY
+fi
+
+apply_splash() {
+  if [ -e /dev/tty1 ] && command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import fcntl, os
+fd = os.open("/dev/tty1", os.O_RDWR | os.O_NOCTTY)
+try:
+    os.write(fd, b"\033[?25l\033[2J\033[H")
+    fcntl.ioctl(fd, 0x4B3A, 1)
+finally:
+    os.close(fd)
+' 2>/dev/null || true
+  fi
+  if [ -s "$logo_raw" ] && [ -w /dev/fb0 ]; then
+    dd if="$logo_raw" of=/dev/fb0 bs=1M conv=notrunc status=none 2>/dev/null || true
+  fi
+}
+
+if pidof plymouthd >/dev/null 2>&1; then
+  [ -s "$logo_raw" ] && [ -w /dev/fb0 ] && dd if="$logo_raw" of=/dev/fb0 bs=1M conv=notrunc status=none 2>/dev/null || true
+  /usr/bin/plymouth quit --retain-splash 2>/dev/null || true
+fi
+
+# Wait (<= 3 s in 10 ms polls) for gamescope / kwin_wayland to close DRM & tty1
+# so libseat's exit-time KD_TEXT restore happens BEFORE we lock KD_GRAPHICS.
+i=0
+while pidof gamescope-wl gamescope kwin_wayland >/dev/null 2>&1 && [ "$i" -lt 300 ]; do
+  sleep 0.01
+  i=$(( i + 1 ))
+done
+
+apply_splash
+
+# Re-assert once more after getty@tty1 / login finish closing tty1.
+i=0
+while pidof agetty login >/dev/null 2>&1 && [ "$i" -lt 100 ]; do
+  sleep 0.01
+  i=$(( i + 1 ))
+done
+apply_splash
+
+exit 0

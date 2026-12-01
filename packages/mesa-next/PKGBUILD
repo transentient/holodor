@@ -61,7 +61,12 @@ pkgver=26.3.0_devel
 #  - 0009: MR !45129 tu fix bindless descriptor invalidate sequence on A8xx and gather_push_constants early break
 # pkgrel 12 (2026-10-23) = pkgrel 11 + OUR 0010: ir3_sched only block kill/demote on same-block bary.f
 #  + tu_shader_create NULL variant guard (fixes Remedy Northlight / Control shader compile deadlock + crash).
-pkgrel=12
+# pkgrel 13 (2026-11-06) = pkgrel 12 + three Turnip/ir3 compatibility fixes from Armada/WinNative:
+#  - 0011: ir3_array_to_ssa resolve trivial phi chains (fixes shader compiler crash in Enshrouded & Onimusha)
+#  - 0012: ir3 sanitize A8xx cube map NaN/zero directions (fixes Adreno 830 GPU hang in Final Fantasy VII Rebirth)
+#  - 0013: tu/ir3 support required subgroup size of half a wave (lowers WaveSize(32) compute shaders onto 64-wide waves on A740/A830)
+# pkgrel 14 (2026-11-26) = pkgrel 13 + fix 0006 freedreno_resource.c needs_ubwc_clear to keep clearing UBWC flag buffers for all UBWC formats (including 32bpp desktop/QSG textures) on a6xx (Adreno 650), fixing KWin/Plasma Desktop Mode tile corruption from recycled GEM BOs while keeping the Turnip 16b/NV12 UBWC workaround.
+pkgrel=14
 _commit=bab34da4a378379e65d212b405525f50255efd31   # mesa main, 2026-08-09
 pkgdesc="Mesa trimmed for the RP6/SM8550: freedreno GL + turnip Vulkan, cortex-x3 tuned (26.1.5)"
 arch=('aarch64')
@@ -87,16 +92,22 @@ source=("mesa-${_commit}.tar.gz::https://gitlab.freedesktop.org/mesa/mesa/-/arch
         '0007-tu-Split-large-indirect-draws-on-A8xx.patch'
         '0008-ir3-Fix-potential-out-of-range-load_const_ir3-base-offset.patch'
         '0009-tu-Fix-bindless-descriptor-invalidate-sequence-and-push-const.patch'
-        '0010-ir3-sched-only-block-kill-on-same-block-baryf.patch')
+        '0010-ir3-sched-only-block-kill-on-same-block-baryf.patch'
+        '0011-ir3-array-to-ssa-resolve-trivial-phi-chains.patch'
+        '0012-ir3-sanitize-a8xx-cube-map-directions.patch'
+        '0013-ir3-support-half-wave-subgroups.patch')
 sha256sums=('f12e8fc8b3e93ca107faf6ef6caccd99f523191d4e5cf59ff370b4e1043bcb60'
             '814bc4f091ed358d0d5621f7954552fbcd1456602273f14883b2ffc6b77e56ea'
             'ba7430c9ac266ec9d5f6cdc2c73142975cdad50ef3a522055a2a9e3c6a94aba9'
             'ae392a73b9c9d76d9ffc23bc7ce90f6bb1c3c304bc13e10ecddaeb713631e0f9'
-            'ca87b3d75a852dda16fb449270c409965079f48fbcb28a4655f19563ef3c7c85'
+            'edb69600ef9a2c0a283e2db710971e34bf838058ed5121e791287bb87fca0f37'
             'bc6f096a5198d61dc53074f3ac9ee9a125227374aee7b603aecc91ecbb095496'
             'e25f95aaf9a8d859e9a930ffad6bf43d73125c01ee580bcb1bccd641fe60537d'
             'f76b58e2ed1cc4619b1d9b5f39df18100fc24a7b24aa373c79ffd8285923d1ec'
-            '05b090b197eeaa17ce6af844d1549dec26eb3ff4aa88b2444f15f0c6ca8d1348')
+            '05b090b197eeaa17ce6af844d1549dec26eb3ff4aa88b2444f15f0c6ca8d1348'
+            '8652eba5cb2cda0c0b5a16c217c801aa1a97c38e93ff0a8649cb526b0bdbc98f'
+            '54fb8519a3ec3c82283e42c12267e201780c281135f4080614abe370b237c026'
+            '80ea98706e1d558713bb5aa311cf837109531c7afacbaa902779132aed396b0c')
 
 prepare() {
   cd "mesa-${_commit}"
@@ -108,6 +119,9 @@ prepare() {
   patch -Np1 -i "${srcdir}/0008-ir3-Fix-potential-out-of-range-load_const_ir3-base-offset.patch"
   patch -Np1 -i "${srcdir}/0009-tu-Fix-bindless-descriptor-invalidate-sequence-and-push-const.patch"
   patch -Np1 -i "${srcdir}/0010-ir3-sched-only-block-kill-on-same-block-baryf.patch"
+  patch -Np1 -i "${srcdir}/0011-ir3-array-to-ssa-resolve-trivial-phi-chains.patch"
+  patch -Np1 -i "${srcdir}/0012-ir3-sanitize-a8xx-cube-map-directions.patch"
+  patch -Np1 -i "${srcdir}/0013-ir3-support-half-wave-subgroups.patch"
   # (the 25.1.5-era c11-threads C23 patch is upstream in 26.x — dropped)
   # Include the package release in the version string so Chromium/CEF (steamwebhelper!)
   # invalidates its GPU cache across our rebuilds — same trick as Arch's mesa.

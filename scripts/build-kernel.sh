@@ -393,13 +393,17 @@ assemble_bootimg() {
   fetch_mkbootimg
   mkdir -p "${IMAGE_DIR}"
   local kgz="${KBUILD}/out/kernel.gz" ramdisk="${1:-}" d g n=0
-  gzip -c "${KBUILD}/out/Image" > "${kgz}"
+  gzip -cn "${KBUILD}/out/Image" > "${kgz}"
+  cp -f "${kgz}" "${IMAGE_DIR}/Image.gz"
+  rm -rf "${IMAGE_DIR}/dtbs"; mkdir -p "${IMAGE_DIR}/dtbs"
   # Append the selected dtbs (BOOTIMG_DTB_GLOBS, see the top of this script). Sorted
   # glob order, same as before the filter; the ABL selects by model string, not position.
   for g in ${BOOTIMG_DTB_GLOBS}; do
     for d in "${KBUILD}"/out/dtbs/${g}; do
       [ -f "${d}" ] || continue
-      cat "${d}" >> "${kgz}"; n=$((n+1))
+      cat "${d}" >> "${kgz}"
+      cp -f "${d}" "${IMAGE_DIR}/dtbs/"
+      n=$((n+1))
     done
   done
   [ "${n}" -gt 0 ] || die "bootimg: no dtb in ${KBUILD}/out/dtbs matches BOOTIMG_DTB_GLOBS='${BOOTIMG_DTB_GLOBS}' — the ABL would have nothing to boot"
@@ -423,9 +427,15 @@ assemble_bootimg() {
         mkdir -p "${fwroot}/lib/firmware/$(dirname "${f}")"
         if [ -e "${ROOTFS_DIR}/usr/lib/firmware/${f}" ]; then
           cp "${ROOTFS_DIR}/usr/lib/firmware/${f}" "${fwroot}/lib/firmware/${f}"
+        elif [ -e "${ROOTFS_DIR}/usr/lib/firmware/${f}.zst" ]; then
+          zstd -dq -f "${ROOTFS_DIR}/usr/lib/firmware/${f}.zst" -o "${fwroot}/lib/firmware/${f}"
+        elif [ -e "${ROOTFS_DIR}/usr/lib/firmware/${f}.xz" ]; then
+          xz -dc "${ROOTFS_DIR}/usr/lib/firmware/${f}.xz" > "${fwroot}/lib/firmware/${f}"
         elif ! curl -fsSL --retry 3 --max-time 120 -o "${fwroot}/lib/firmware/${f}" \
-               "https://web.git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/${f}"; then
-          die "bootimg firmware ${f}: not in rootfs and unfetchable — without it the GPU cannot init (see bootimg-firmware.list)"
+               "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/${f}" \
+             || head -c 64 "${fwroot}/lib/firmware/${f}" | grep -qiE '<!doctype|<html'; then
+          rm -f "${fwroot}/lib/firmware/${f}"
+          die "bootimg firmware ${f}: not in rootfs and unfetchable (or HTML challenge) — without it the GPU cannot init (see bootimg-firmware.list)"
         fi
       done < "${fwlist}"
       ramdisk="${KBUILD}/out/ramdisk.fw"
@@ -447,6 +457,7 @@ assemble_bootimg() {
       fi
     fi
   fi
+  cp -f "${ramdisk}" "${IMAGE_DIR}/initrd.img"
   log "assembling qcom-abl boot image -> ${IMAGE_DIR}/KERNEL"
   python3 "${MKBOOTIMG}" \
     --kernel "${kgz}" --ramdisk "${ramdisk}" \

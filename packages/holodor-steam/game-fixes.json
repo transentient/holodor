@@ -2,6 +2,10 @@
   "_comment": "Per-game fixes applied by pocknix-proton-wrapper on every launch (idempotent). Keys are Steam app ids. ini: ensure key=value under [section] in a file relative to the prefix (created if missing). args: appended to the game's command line. env: set unless already set. exe: run `to` instead of `from` (same directory). A launch option POCKNIX_GAME_FIXES=0 skips them.",
   "514900": {
     "name": "Observer",
+    "exe": {
+      "from": "TheObserver.exe",
+      "to": "TheObserverSub.exe"
+    },
     "ini": [
       {
         "path": "drive_c/users/steamuser/AppData/Local/TheObserver/Saved/Config/WindowsNoEditor/Engine.ini",
@@ -43,5 +47,26 @@
       "to": "DOOMEternalx64vk.exe"
     },
     "why": "The Chromium-based 'DOOM Eternal Launcher' sits at 'Compiling shaders...' and never starts the game; the game executable itself runs (title, Bethesda.net login). Mods need the launcher; plain play does not. 2026-10-08."
+  },
+  "646570": {
+    "name": "Slay the Spire",
+    "env": {
+      "_JAVA_OPTIONS": "-XX:+IgnoreUnrecognizedVMOptions -XX:-ImplicitNullChecks -XX:TieredStopAtLevel=1 -XX:-UseZGC",
+      "JAVA_TOOL_OPTIONS": "-XX:+IgnoreUnrecognizedVMOptions -XX:-ImplicitNullChecks -XX:TieredStopAtLevel=1 -XX:-UseZGC"
+    },
+    "why": "HotSpot C1 Tier 3 emits flag-only implicit null checks (cmp rax, [rdx]) followed by MDO counter increments (add [rsi+0x128], 1) that clobber all flags; unpatched FEX-2610 elides the dead load (FEX #6074) and crashes javaw.exe ~12s in or hangs safepoint polling in ntsync_schedule."
+  },
+  "2868840": {
+    "name": "Slay the Spire 2",
+    "env": {
+      "DOTNET_EnableWriteXorExecute": "0",
+      "DOTNET_GCHeapHardLimit": "0x180000000",
+      "WINEDLLOVERRIDES": "icu=d"
+    },
+    "args": [
+      "--rendering-driver",
+      "vulkan"
+    ],
+    "why": "MegaDot 4.5.1 (Godot 4 + .NET 8 CoreCLR): disable W^X JIT page-permission flipping across worker threads under FEX (FEX #5991), disable Wine builtin icu.dll so CoreCLR globalization falls back to Win32 NLS, cap 64-bit GC virtual memory reservation, and force Godot's Vulkan renderer."
   }
 }

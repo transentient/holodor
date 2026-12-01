@@ -10,18 +10,20 @@
 # The plugin frontend (dist/index.js) is prebuilt and committed — no node at package build time.
 pkgname=holodor-decky
 pkgver=0.1.0
-pkgrel=23  # 23 (2026-10-19): per-game Power Profile selector in Games tab (powerProfile: eco/balanced/performance/max); Bypass Charging (Charge Separation) toggle and persistent Charge Limit in Power tab; dynamic battery discovery; boot-disk guard in sdcard.py so SD-booted installs never offer to format /dev/mmcblk0. 22 (2026-10-19): DUAL BOOT section in Power tab ("Reboot to Android" via pocknix-boot-target when ROCKNIX ABL is installed). 21 (2026-10-06): per-game toggles "120 Hz Screen" (refresh120) and "Proton Game Fixes" (protonfixes), read by pocknix-proton-wrapper 48. 20 (2026-09-27): STICKS section: Zero/Reset stick centres (pocknix-input-calibration; per-unit rsinput centre offsets). 19: native decky-loader package (no FEX, no binfmt namespace, no x86 seeding); updater owned by pacman. 18: loader unit waits for Steam + Nice 10 (boot-time CPU to Steam). 17: DOWNLOADS section: stay-awake-for-downloads switch (always/plugged/never). 16: custom fan curves: FAN section with live graph + readout, fullscreen curve editor (touch drag / d-pad), user curves in /etc/pocknix/fan-curves, dynamic curve list. 15: Stick LEDs section
-pkgdesc="Decky Loader service integration + Pocknix Control QAM plugin"
+pkgrel=31  # 31 (2026-11-16): desktopTM.py: add 3s HTTP/WebSocket socket timeouts and close CDP WebSockets in finally blocks so NonSteamLaunchers never leaks open DevTools connections or blocks Decky's asyncio loop; modes.py: align POWER_DEFAULT = "balanced" with pocknix-power-mode first-boot default. 30 (2026-11-15): desktopTM.py (NonSteamLaunchers ThemeMusic + Metadata): gate MutationObservers, injectButtons(), FocusNav tree walks, getGameModeContainer() body-* scans, and replaceText() div scans on active App Details views (/library/app/<appid>), eliminating synchronous forced reflows on every virtualized row mount during Library grid scrolling while preserving App Details music/metadata and clean music stop on back-navigation. 29 (2026-11-12): expose window.__holodorCanBootAndroid and window.__holodorRebootToAndroid from PocknixControl on plugin load so Steam's Power menu can offer a native "Boot to Android" action right below "Switch to Desktop". 28 (2026-11-11): align LAVD_DEFAULT = "performance" in modes.py with pocknix-lavd-mode (holodor-bsp-common 51). 27 (2026-11-06): add Turnip Driver selector (System default / WinNative / drop-in user drivers in ~/.local/share/holodor/turnip/ or /flash/turnip/) in Games tab. 26 (2026-11-06): rebrand QAM plugin title to "Holodor Control". 25 (2026-11-06): install MIT/BSD-3-Clause licenses to /usr/share/licenses/holodor-decky/. 24 (2026-10-30): bundle Holodor-adapted NonSteamLaunchers Decky plugin (/usr/share/decky-plugins/NonSteamLaunchers + /usr/bin/nonsteamlaunchers CLI symlink, preconfigured for proton-cachyos / pocknix-proton-wrapper without umu-run or 500 MB GE-Proton re-downloads); add OLED Burn-In Protection selector (oledIdleMode: default 3m/5m, aggressive 1m/2m, relaxed 5m/10m, off) in Power tab; scan all /sys/class/power_supply/* nodes for constant_charge_current and charge_control_end_threshold so PM8150B (SM8250) exposes Bypass Charging alongside qcom_battmgr (SM8550/SM8750). 23 (2026-10-19): per-game Power Profile selector in Games tab (powerProfile: eco/balanced/performance/max); Bypass Charging (Charge Separation) toggle and persistent Charge Limit in Power tab; dynamic battery discovery; boot-disk guard in sdcard.py so SD-booted installs never offer to format /dev/mmcblk0. 22 (2026-10-19): DUAL BOOT section in Power tab ("Reboot to Android" via pocknix-boot-target when ROCKNIX ABL is installed). 21 (2026-10-06): per-game toggles "120 Hz Screen" (refresh120) and "Proton Game Fixes" (protonfixes), read by pocknix-proton-wrapper 48. 20 (2026-09-27): STICKS section: Zero/Reset stick centres (pocknix-input-calibration; per-unit rsinput centre offsets). 19: native decky-loader package (no FEX, no binfmt namespace, no x86 seeding); updater owned by pacman. 18: loader unit waits for Steam + Nice 10 (boot-time CPU to Steam). 17: DOWNLOADS section: stay-awake-for-downloads switch (always/plugged/never). 16: custom fan curves: FAN section with live graph + readout, fullscreen curve editor (touch drag / d-pad), user curves in /etc/pocknix/fan-curves, dynamic curve list. 15: Stick LEDs section
+pkgdesc="Decky Loader service integration + Holodor Control & NonSteamLaunchers QAM plugins"
 arch=('any')
 url="https://github.com/transentient/holodor"
-license=('GPL2')
+license=('GPL-2.0-only' 'MIT' 'BSD-3-Clause')
 provides=('pocknix-decky')
 conflicts=('pocknix-decky')
 replaces=('pocknix-decky')
 # decky-loader = /usr/bin/decky-loader (native). pocknix-steam ships the proton wrapper +
 # /usr/share/pocknix/fex-profiles.json the plugin's FEX tab drives (soft coupling: the plugin
 # carries a fallback copy of the profile contract, so no hard dep).
-depends=('decky-loader')
+# zenity, jq, 7zip = runtime tools used by NonSteamLaunchers-arm64.sh for progress/dialogs,
+# API JSON parsing, and NSIS/7z launcher unpacking (Rockstar, HoYoPlay, Glyph, STOVE, Big Fish).
+depends=('decky-loader' 'zenity' 'jq' '7zip')
 source=('pocknix-decky-sync' 'pocknix-decky-sync.service' 'pocknix-decky-loader.service')
 sha256sums=('SKIP' 'SKIP' 'SKIP')
 
@@ -37,4 +39,16 @@ package() {
   cp -a "${plug}/py_modules" "${plug}/dist" "${dest}/"
   rm -f "${dest}/dist"/*.map
   find "${dest}" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+  # NonSteamLaunchers plugin (Holodor ARM64 adapted) + /usr/bin/nonsteamlaunchers CLI entrypoint.
+  local nsl="${startdir}/nonsteamlaunchers" nsldest="${pkgdir}/usr/share/decky-plugins/NonSteamLaunchers"
+  install -d -m755 "${nsldest}" "${pkgdir}/usr/bin"
+  cp -a "${nsl}/plugin.json" "${nsl}/package.json" "${nsl}/LICENSE" "${nsl}/main.py" "${nsl}/settings.py" \
+        "${nsl}/NonSteamLaunchers-arm64.sh" "${nsl}/NonSteamLaunchers.sh" "${nsldest}/"
+  cp -a "${nsl}/py_modules" "${nsl}/dist" "${nsl}/assets" "${nsldest}/"
+  chmod 755 "${nsldest}/NonSteamLaunchers-arm64.sh" "${nsldest}/NonSteamLaunchers.sh"
+  ln -s /usr/share/decky-plugins/NonSteamLaunchers/NonSteamLaunchers-arm64.sh "${pkgdir}/usr/bin/nonsteamlaunchers"
+  install -Dm644 "${nsl}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.NonSteamLaunchers"
+  rm -f "${nsldest}/dist"/*.map
+  find "${nsldest}" -name __pycache__ -type d -prune -exec rm -rf {} +
 }

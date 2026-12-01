@@ -3,8 +3,8 @@ Holodor bootloader folder for the AYN Odin 3
 
 Full instructions: INSTALL.md in the Holodor release. Short version:
 
-1. In Android, open the Files app and copy this whole rocknix_abl folder from the
-   SD card to the top level of the internal storage.
+1. In Android, open the Files app and copy this whole holodor_abl folder from the
+   SD card to the top level of the internal storage (/sdcard/holodor_abl).
 2. Settings > Odin settings > Run script as Root > backup_abl.sh
    Then check that abl_a.img and abl_b.img (1 MB each) exist in this folder on
    the SD card and in the copy on internal storage. The runner reports success

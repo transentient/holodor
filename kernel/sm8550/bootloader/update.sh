@@ -16,10 +16,14 @@ fi
 # mount $BOOT_ROOT rw
 mount -o remount,rw $BOOT_ROOT
 
-if [ -d "$SYSTEM_ROOT/usr/share/bootloader/rocknix_abl" ]; then
-  mkdir -p $BOOT_ROOT/rocknix_abl
-  echo "Updating ROCKNIX ABL on SD..."
-  cp $SYSTEM_ROOT/usr/share/bootloader/rocknix_abl/* $BOOT_ROOT/rocknix_abl
+if [ -d "$SYSTEM_ROOT/usr/share/bootloader/holodor_abl" ]; then
+  mkdir -p $BOOT_ROOT/holodor_abl
+  echo "Updating Holodor ABL on SD..."
+  cp $SYSTEM_ROOT/usr/share/bootloader/holodor_abl/* $BOOT_ROOT/holodor_abl
+elif [ -d "$SYSTEM_ROOT/usr/share/bootloader/rocknix_abl" ]; then
+  mkdir -p $BOOT_ROOT/holodor_abl
+  echo "Updating Holodor ABL on SD..."
+  cp $SYSTEM_ROOT/usr/share/bootloader/rocknix_abl/* $BOOT_ROOT/holodor_abl
 fi
 
 $SYSTEM_ROOT/usr/bin/updateabl

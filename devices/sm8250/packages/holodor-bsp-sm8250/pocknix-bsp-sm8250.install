@@ -1,0 +1,9 @@
+post_install() { _apply_sm8250; }
+post_upgrade() { _apply_sm8250; }
+_apply_sm8250() {
+  systemctl enable pocknix-stick-leds.service >/dev/null 2>&1 || true
+  if [ -d /run/systemd/system ]; then
+    systemctl start pocknix-stick-leds.service >/dev/null 2>&1 || true
+    /usr/local/bin/pocknix-power-mode >/dev/null 2>&1 || true
+  fi
+}

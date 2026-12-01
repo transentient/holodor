@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-import-ssalmon-art.py — One-command importer for ssalmon's 3 commission pieces:
-  1. --icon <png>      (64x64 or 32x32 Holodor head icon -> BootHolodor.apk + docs)
-  2. --splash <png>    (240x135 Act 1 boot picture -> OpenABL Menu/BootSplash.c @ 8x)
-  3. --wordmark <png>  (~156x32 HOLODOR wordmark -> OpenABL View/View.c @ 3x)
+import-ssalmon-art.py — Importer for ssalmon's C2 commission pieces:
+  1. --icon <png>      (64x64 Holodor head favicon -> BootHolodor.apk + docs/images/holodor-icon.png)
+  2. --splash <png>    (240x135 Act 1 boot picture -> overlay/usr/share/holodor/splash.bmp @ 8x)
+  3. --wordmark <png>  (80x32 OpenABL pixel-art wordmark -> OpenAblWordmarkArt.h + OpenAblSplashArt.h)
 
 Usage:
-  ./scripts/import-ssalmon-art.py --icon icon.png --splash splash.png --wordmark wordmark.png [--build-abl]
+  ./scripts/import-ssalmon-art.py [--icon assets/C2/HOLODOR_Favicon_02.png] \
+      [--splash assets/C2/HOLODOR_BootPicture_Logo.png] \
+      [--wordmark assets/C2/HOLODOR_OpenABL.png] [--build-abl]
 """
 
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -25,8 +28,41 @@ apk_builder = SourceFileLoader(
 ).load_module()
 
 
+def crop_rgba(
+    w: int, h: int, rgba: bytes | bytearray, x0: int, y0: int, x1: int, y1: int
+) -> tuple[int, int, bytearray]:
+    cw = x1 - x0
+    ch = y1 - y0
+    out = bytearray(cw * ch * 4)
+    for y in range(ch):
+        src_off = ((y0 + y) * w + x0) * 4
+        dst_off = y * cw * 4
+        out[dst_off : dst_off + cw * 4] = rgba[src_off : src_off + cw * 4]
+    return cw, ch, out
+
+
+def non_transparent_bbox(w: int, h: int, rgba: bytes | bytearray) -> tuple[int, int, int, int]:
+    min_x, min_y = w, h
+    max_x, max_y = -1, -1
+    for y in range(h):
+        for x in range(w):
+            a = rgba[(y * w + x) * 4 + 3]
+            if a >= 128:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    if max_x < min_x or max_y < min_y:
+        return 0, 0, w, h
+    return min_x, min_y, max_x + 1, max_y + 1
+
+
 def encode_rle_palette_c_header(
-    png_path: str, prefix: str
+    png_path: str, prefix: str, crop_to_alpha_bbox: bool = True
 ) -> tuple[int, int, str]:
     """
     Decode a PNG and encode it as an indexed palette + RLE byte stream C header.
@@ -34,13 +70,17 @@ def encode_rle_palette_c_header(
     Palette entries are 32-bit 0xAARRGGBB.
     """
     w, h, rgba = apk_builder.decode_simple_png_rgba(open(png_path, "rb").read())
+    if crop_to_alpha_bbox:
+        x0, y0, x1, y1 = non_transparent_bbox(w, h, rgba)
+        w, h, rgba = crop_rgba(w, h, rgba, x0, y0, x1, y1)
+
     palette: list[int] = []
     color_to_idx: dict[int, int] = {}
     indices: list[int] = []
 
     for i in range(w * h):
         r, g, b, a = rgba[i * 4 : i * 4 + 4]
-        argb = (0 if a < 128 else ((a << 24) | (r << 16) | (g << 8) | b))
+        argb = 0 if a < 128 else ((a << 24) | (r << 16) | (g << 8) | b)
         if argb not in color_to_idx:
             assert len(palette) < 256, f"{png_path} has >256 unique colors ({len(palette)})"
             color_to_idx[argb] = len(palette)
@@ -80,22 +120,107 @@ def encode_rle_palette_c_header(
     return w, h, header
 
 
+def write_scaled_24bit_bmp(
+    png_path: str, bmp_path: str, scale: int = 8
+) -> tuple[int, int]:
+    """
+    Convert a 240x135 boot picture PNG into a 24-bit uncompressed Windows BMP
+    scaled `scale`x nearest-neighbor.
+    When the 240x135 canvas has pure-black outer margins around the 160x120
+    central artwork (x=40..200, y=3..123), we crop to 160x120 before scaling 8x
+    (1280x960) so the exact same 8x pixel grid fits both 1920x1080 (16:9) and
+    1280x960 (4:3) panels without clipping, since OpenABL's DrawFrame centers
+    the BMP on a pure-black canvas.
+    """
+    w, h, rgba = apk_builder.decode_simple_png_rgba(open(png_path, "rb").read())
+    if w == 240 and h == 135:
+        w, h, rgba = crop_rgba(w, h, rgba, 40, 3, 200, 123)
+
+    out_w = w * scale
+    out_h = h * scale
+    row_bytes = out_w * 3
+    pad = (4 - (row_bytes % 4)) % 4
+    stride = row_bytes + pad
+    img_size = stride * out_h
+    file_size = 54 + img_size
+
+    bmp = bytearray(file_size)
+    struct.pack_into("<2sIHHI", bmp, 0, b"BM", file_size, 0, 0, 54)
+    struct.pack_into(
+        "<IiiHHIIiiII",
+        bmp,
+        14,
+        40,
+        out_w,
+        out_h,  # positive height = bottom-up rows
+        1,
+        24,
+        0,
+        img_size,
+        2835,
+        2835,
+        0,
+        0,
+    )
+
+    for sy in range(h):
+        scaled_row = bytearray(stride)
+        pos = 0
+        for sx in range(w):
+            off = (sy * w + sx) * 4
+            r, g, b, a = rgba[off : off + 4]
+            if a < 128:
+                r = g = b = 0
+            px_bgr = bytes((b, g, r)) * scale
+            scaled_row[pos : pos + 3 * scale] = px_bgr
+            pos += 3 * scale
+        for dy in range(scale):
+            bmp_row_idx = out_h - 1 - (sy * scale + dy)
+            dst_off = 54 + bmp_row_idx * stride
+            bmp[dst_off : dst_off + stride] = scaled_row
+
+    os.makedirs(os.path.dirname(bmp_path), exist_ok=True)
+    with open(bmp_path, "wb") as f:
+        f.write(bmp)
+    return out_w, out_h
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Import ssalmon artwork into BootHolodor.apk and OpenABL")
-    parser.add_argument("--icon", help="Path to 64x64 or 32x32 Holodor head icon PNG")
-    parser.add_argument("--splash", help="Path to 240x135 Act 1 boot splash PNG")
-    parser.add_argument("--wordmark", help="Path to ~156x32 HOLODOR wordmark PNG")
-    parser.add_argument("--build-abl", action="store_true", help="Run scripts/build-openabl.sh after updating headers")
+    c2_dir = os.path.join(REPO_ROOT, "assets", "C2")
+    parser = argparse.ArgumentParser(
+        description="Import ssalmon artwork into BootHolodor.apk, splash.bmp, and OpenABL"
+    )
+    parser.add_argument(
+        "--icon",
+        default=os.path.join(c2_dir, "HOLODOR_Favicon_02.png"),
+        help="Path to 64x64 Holodor head icon PNG",
+    )
+    parser.add_argument(
+        "--splash",
+        default=os.path.join(c2_dir, "HOLODOR_BootPicture_Logo.png"),
+        help="Path to 240x135 Act 1 boot splash PNG",
+    )
+    parser.add_argument(
+        "--wordmark",
+        default=os.path.join(c2_dir, "HOLODOR_OpenABL.png"),
+        help="Path to 80x32 OpenABL pixel-art wordmark PNG",
+    )
+    parser.add_argument(
+        "--build-abl",
+        action="store_true",
+        help="Run scripts/build-openabl.sh after updating headers",
+    )
     args = parser.parse_args()
 
     assets_dir = os.path.join(REPO_ROOT, "assets", "ssalmon")
+    docs_img_dir = os.path.join(REPO_ROOT, "docs", "images")
     os.makedirs(assets_dir, exist_ok=True)
+    os.makedirs(docs_img_dir, exist_ok=True)
 
-    if args.icon:
+    if args.icon and os.path.isfile(args.icon):
         dst_icon = os.path.join(assets_dir, "icon.png")
         shutil.copyfile(args.icon, dst_icon)
-        os.makedirs(os.path.join(REPO_ROOT, "docs", "images"), exist_ok=True)
-        shutil.copyfile(args.icon, os.path.join(REPO_ROOT, "docs", "images", "holodor-icon.png"))
+        shutil.copyfile(args.icon, os.path.join(docs_img_dir, "holodor-icon.png"))
         print(f"==> Installed icon to {dst_icon} and rebuilding BootHolodor.apk...")
         subprocess.run(
             [
@@ -110,25 +235,43 @@ def main() -> None:
         )
 
     openabl_dir = os.path.join(REPO_ROOT, "build", "competitors", "OpenABL")
-    if args.splash:
+    if args.splash and os.path.isfile(args.splash):
         dst_splash = os.path.join(assets_dir, "splash.png")
         shutil.copyfile(args.splash, dst_splash)
-        w, h, hdr = encode_rle_palette_c_header(dst_splash, "HolodorSplash")
-        hdr_path = os.path.join(assets_dir, "HolodorSplashArt.h")
-        open(hdr_path, "w").write(hdr)
-        print(f"==> Generated {hdr_path} ({w}x{h})")
-        if os.path.isdir(os.path.join(openabl_dir, "Menu")):
-            shutil.copyfile(hdr_path, os.path.join(openabl_dir, "Menu", "HolodorSplashArt.h"))
+        shutil.copyfile(args.splash, os.path.join(docs_img_dir, "holodor-bootpicture.png"))
+        nologo = os.path.join(os.path.dirname(args.splash), "HOLODOR_BootPicture_NOLogo.png")
+        if os.path.isfile(nologo):
+            shutil.copyfile(nologo, os.path.join(assets_dir, "splash-nologo.png"))
+        bmp_path = os.path.join(REPO_ROOT, "overlay", "usr/share/holodor/splash.bmp")
+        bw, bh = write_scaled_24bit_bmp(args.splash, bmp_path, scale=8)
+        print(f"==> Generated {bmp_path} ({bw}x{bh} 24-bit BMP @ 8x)")
 
-    if args.wordmark:
-        dst_wm = os.path.join(assets_dir, "wordmark.png")
+    if args.wordmark and os.path.isfile(args.wordmark):
+        dst_wm = os.path.join(assets_dir, "openabl-wordmark.png")
         shutil.copyfile(args.wordmark, dst_wm)
-        w, h, hdr = encode_rle_palette_c_header(dst_wm, "HolodorWordmark")
-        hdr_path = os.path.join(assets_dir, "HolodorWordmarkArt.h")
-        open(hdr_path, "w").write(hdr)
-        print(f"==> Generated {hdr_path} ({w}x{h})")
+        shutil.copyfile(args.wordmark, os.path.join(docs_img_dir, "openabl-wordmark.png"))
+
+        w, h, wm_hdr = encode_rle_palette_c_header(
+            dst_wm, "OpenAblWordmark", crop_to_alpha_bbox=True
+        )
+        wm_hdr_path = os.path.join(assets_dir, "OpenAblWordmarkArt.h")
+        open(wm_hdr_path, "w").write(wm_hdr)
+        print(f"==> Generated {wm_hdr_path} ({w}x{h})")
         if os.path.isdir(os.path.join(openabl_dir, "View")):
-            shutil.copyfile(hdr_path, os.path.join(openabl_dir, "View", "HolodorWordmarkArt.h"))
+            shutil.copyfile(
+                wm_hdr_path, os.path.join(openabl_dir, "View", "OpenAblWordmarkArt.h")
+            )
+
+        sw, sh, sp_hdr = encode_rle_palette_c_header(
+            dst_wm, "OpenAblSplash", crop_to_alpha_bbox=True
+        )
+        sp_hdr_path = os.path.join(assets_dir, "OpenAblSplashArt.h")
+        open(sp_hdr_path, "w").write(sp_hdr)
+        print(f"==> Generated {sp_hdr_path} ({sw}x{sh})")
+        if os.path.isdir(os.path.join(openabl_dir, "Menu")):
+            shutil.copyfile(
+                sp_hdr_path, os.path.join(openabl_dir, "Menu", "OpenAblSplashArt.h")
+            )
 
     if args.build_abl:
         subprocess.run([os.path.join(REPO_ROOT, "scripts", "build-openabl.sh")], check=True)

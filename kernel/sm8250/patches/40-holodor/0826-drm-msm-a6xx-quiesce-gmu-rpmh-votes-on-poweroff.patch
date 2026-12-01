@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Holodor Project <dev@holodor.org>
+Date: Thu, 26 Nov 2026 19:00:00 +0900
+Subject: [PATCH] drm/msm/a6xx: quiesce GMU RSC RPMh votes on poweroff for a6xx
+
+Upstream commit d9108bfdb746 ("drm/msm/a6xx: Fix stale rpmh votes after
+suspend") wakes the GPU in adreno_shutdown() and skips a6xx_rpmh_stop()
+during SYSTEM_POWER_OFF / SYSTEM_HALT for Gen7+ platforms (such as
+X1E80100) whose firmware reboots if the GPU PDC is asleep.
+
+On SM8250 (Adreno 650 / a6xx), waking gmu_rsc at SYSTEM_POWER_OFF and
+leaving its active SH0/MC0/CN0/CX RPMh votes asserted prevents AOP/PM8150
+from completing PSCI SYSTEM_OFF cleanly, leaving the handheld unable to
+boot again until a ~10 s PMIC S2 hard power-button reset. Restrict the
+SYSTEM_POWER_OFF keep-awake workaround to Gen7/Gen8 (adreno_is_a7xx /
+adreno_is_a8xx) so Adreno 650 cleanly releases its GMU RSC votes on
+shutdown.
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c      | 3 ++-
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 7 +++++--
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -656,7 +656,8 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
+ 		return;
+ 
+ 	/* Some platforms reboot instead of powering off if the GPU PDC is asleep */
+-	if (system_state == SYSTEM_POWER_OFF || system_state == SYSTEM_HALT)
++	if ((adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) &&
++	    (system_state == SYSTEM_POWER_OFF || system_state == SYSTEM_HALT))
+ 		return;
+ 
+ 	if (adreno_is_a840(adreno_gpu))
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -290,8 +290,11 @@ static void adreno_remove(struct platform_device *pdev)
+ 
+ static void adreno_shutdown(struct platform_device *pdev)
+ {
++	struct msm_gpu *gpu = dev_to_gpu(&pdev->dev);
++
+ 	/* Resuming wakes the GMU RSC/PDC; the final stop then leaves it awake */
+-	if (dev_to_gpu(&pdev->dev) &&
++	if (gpu && (adreno_is_a7xx(to_adreno_gpu(gpu)) ||
++		    adreno_is_a8xx(to_adreno_gpu(gpu))) &&
+ 	    (system_state == SYSTEM_POWER_OFF || system_state == SYSTEM_HALT))
+ 		pm_runtime_get_sync(&pdev->dev);
+ 

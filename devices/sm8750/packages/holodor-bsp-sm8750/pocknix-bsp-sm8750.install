@@ -15,6 +15,9 @@ _install_tplg() {
 }
 _enable_leds() {
   systemctl enable pocknix-stick-leds.service pocknix-input-calibration.service >/dev/null 2>&1 || true
-  # on a running system (OTA) start it now; in the image-build chroot there is no PID 1
-  [ -d /run/systemd/system ] && systemctl start pocknix-stick-leds.service >/dev/null 2>&1 || true
+  # on a running system (OTA) start it now and re-apply power-mode floor from updated board conf
+  if [ -d /run/systemd/system ]; then
+    systemctl start pocknix-stick-leds.service >/dev/null 2>&1 || true
+    [ -x /usr/local/bin/pocknix-power-mode ] && /usr/local/bin/pocknix-power-mode restore >/dev/null 2>&1 || true
+  fi
 }

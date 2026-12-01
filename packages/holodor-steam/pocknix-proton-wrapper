@@ -71,10 +71,93 @@ def runtime_config_dir():
     return pathlib.Path("/tmp") / f"pocknix-fex-{os.getuid()}"
 
 
-def resolve_fex_config(settings, profiles, allowed):
+_NSL_LAUNCHER_EXES = {
+    "epicgameslauncher.exe",
+    "epicwebhelper.exe",
+    "galaxyclient.exe",
+    "galaxyclientservice.exe",
+    "galaxysetup.exe",
+    "upc.exe",
+    "ubisoftgamelauncher.exe",
+    "ubisoftconnectinstaller.exe",
+    "uplaywebcore.exe",
+    "battle.net.exe",
+    "battle.net launcher.exe",
+    "battle.net-setup.exe",
+    "ealauncher.exe",
+    "eadesktop.exe",
+    "eabackgroundservice.exe",
+    "eainstaller.exe",
+    "amazon games.exe",
+    "amazon games ui.exe",
+    "amazongamesetup.exe",
+    "itch.exe",
+    "itch-setup.exe",
+    "legacy games launcher.exe",
+    "humble app.exe",
+    "igclient.exe",
+    "glyphclient.exe",
+    "glyphclientapp.exe",
+    "gamecenter.exe",
+    "plariumplay.exe",
+    "stove.exe",
+    "bfgclient.exe",
+}
+
+_WINE_SYSTEM_EXES = {
+    "services.exe",
+    "winedevice.exe",
+    "plugplay.exe",
+    "svchost.exe",
+    "rpcss.exe",
+    "explorer.exe",
+    "conhost.exe",
+    "tabtip.exe",
+    "steam.exe",
+    "wineboot.exe",
+    "winemenubuilder.exe",
+    "rundll32.exe",
+    "regedit.exe",
+    "cmd.exe",
+    "iscriptevaluator.exe",
+    "vc_redist.x64.exe",
+    "vc_redist.x86.exe",
+    "vcredist_x64.exe",
+    "vcredist_x86.exe",
+    "dxsetup.exe",
+}
+
+
+def _is_nsl_context(args=()):
+    compat = os.environ.get("STEAM_COMPAT_DATA_PATH", "").rstrip("/")
+    if compat:
+        base = os.path.basename(compat)
+        if base == "NonSteamLaunchers" or base.endswith("Launcher"):
+            return True
+    for a in args[2:]:
+        low = os.path.basename(a.replace("\\", "/")).lower()
+        if low in _NSL_LAUNCHER_EXES:
+            return True
+    return False
+
+
+def _is_amazon_launcher(args=()):
+    compat = os.environ.get("STEAM_COMPAT_DATA_PATH", "").rstrip("/")
+    if os.path.basename(compat) == "AmazonGamesLauncher":
+        return True
+    for a in args[2:]:
+        low = a.replace("\\", "/").lower()
+        if "amazon games" in low or os.path.basename(low) in ("amazon games.exe", "amazongamesetup.exe"):
+            return True
+    return False
+
+
+def resolve_fex_config(settings, profiles, allowed, args=()):
     profile_id = settings.get("fexProfile")
     if isinstance(profile_id, str) and profile_id in profiles:
         config = dict(profiles[profile_id]["config"])
+    elif _is_amazon_launcher(args) and "compatible" in profiles:
+        config = dict(profiles["compatible"]["config"])
     else:
         config = dict(profiles["default"]["config"])
     # Per-flag overrides (Armada-Control-style Advanced toggles) sit on top of
@@ -83,14 +166,21 @@ def resolve_fex_config(settings, profiles, allowed):
     flags = settings.get("fexFlags")
     if isinstance(flags, dict):
         config.update({k: v for k, v in flags.items() if k in allowed and v in ("0", "1")})
+    # NonSteamLaunchers prefixes run 32-bit Inno Setup / Delphi installers (GOG GalaxySetup.exe,
+    # GOG offline installers, etc.) that corrupt strings ("File not found" -> "Hile not fpund")
+    # when 80-bit x87 extended precision is reduced to 64-bit IEEE 754 double. Force full 80-bit
+    # x87 precision in NSL prefixes unless explicitly overridden in per-game fexFlags.
+    if _is_nsl_context(args) and not (isinstance(flags, dict) and "X87ReducedPrecision" in flags):
+        config["X87ReducedPrecision"] = "0"
+        os.environ.setdefault("FEX_X87REDUCEDPRECISION", "0")
     return config
 
 
-def write_fex_config(settings, game_id, profiles):
+def write_fex_config(settings, game_id, profiles, args=()):
     with BASE_FEX_CONFIG.open(encoding="utf-8") as f:
         config = json.load(f)
     allowed = set().union(*(profile["config"].keys() for profile in profiles.values()))
-    fex_config = resolve_fex_config(settings, profiles, allowed)
+    fex_config = resolve_fex_config(settings, profiles, allowed, args=args)
     config.setdefault("Config", {}).update({k: v for k, v in fex_config.items() if k in allowed})
 
     # Frame insertion (lsfg-vk) DEFAULT route is the GUEST x86_64 layer build
@@ -225,6 +315,8 @@ def exe_running(name):
     # The game itself, running under Wine: argv[0] is the Windows path of the exe
     # ("S:\\common\\Game\\Game.exe" or "C:\\..."). Proton's own python/steam.exe wrappers also
     # carry the exe path in their argv, as a Unix path, and must not count.
+    # Also accept any non-system Wine .exe in case the initial .exe is a bootstrapper
+    # (e.g. Battle.net Launcher.exe -> Battle.net.exe, EALauncher.exe -> EADesktop.exe).
     name = name.lower()
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -234,8 +326,12 @@ def exe_running(name):
                 cmd = f.read().split(b"\0")[0].decode("utf-8", "replace").lower()
         except OSError:
             continue
-        if cmd.endswith(name) and len(cmd) > 2 and cmd[1] == ":" and "\\" in cmd:
-            return True
+        if len(cmd) > 2 and cmd[1] == ":" and "\\" in cmd:
+            if cmd.endswith(name):
+                return True
+            base = cmd.rsplit("\\", 1)[-1]
+            if base.endswith(".exe") and base not in _WINE_SYSTEM_EXES:
+                return True
     return False
 
 
@@ -304,8 +400,24 @@ def run_with_first_launch_guard(real_proton, args):
     # "First launch" = this game has never been seen running. The prefix alone is not a sign:
     # Steam runs Proton for install scripts before the first real launch, so the prefix exists
     # by then and the hang (protonfixes' winetricks) happens with it in place.
+    # Never treat NonSteamLaunchers prefixes as destructible first-launch prefixes (moving
+    # compatdata/NonSteamLaunchers/pfx to pfx.broken-* would wipe all installed launchers).
     marker = pathlib.Path(compat) / "pocknix-first-run-ok" if compat else None
-    first_launch = bool(pfx and exe and marker and not marker.exists())
+    is_nsl = _is_nsl_context(args)
+    if is_nsl and marker and not marker.exists():
+        try:
+            if marker.parent.is_dir():
+                marker.write_text("")
+        except OSError:
+            pass
+    first_launch = bool(
+        pfx
+        and exe
+        and exe.lower() != "iscriptevaluator.exe"
+        and marker
+        and not marker.exists()
+        and not is_nsl
+    )
     if not first_launch and not RESTORE_REFRESH and not RESTORE_POWER:
         os.execv(real_proton, args)
     import signal
@@ -399,6 +511,196 @@ def apply_lsfg(settings):
     os.environ["LSFGVK_MULTIPLIER"] = multiplier if multiplier in ("2", "3", "4") else "2"
     os.environ["LSFGVK_FLOW_SCALE"] = flow_scale
     os.environ["LSFGVK_PERFORMANCE_MODE"] = "0" if lsfg.get("performanceMode") is False else "1"
+
+
+TURNIP_SYSTEM_DIRS = (
+    pathlib.Path("/usr/share/pocknix/turnip"),
+    pathlib.Path("/usr/share/holodor/turnip"),
+    pathlib.Path("/usr/share/armada/turnip"),
+)
+TURNIP_USER_PREFIX = "user:"
+TURNIP_LIBRARY = "libvulkan_freedreno.so"
+GUEST_TURNIP_MANIFESTS = (
+    "/usr/share/vulkan/icd.d/freedreno_icd.x86_64.json",
+    "/usr/share/vulkan/icd.d/freedreno_icd.i686.json",
+)
+_MESH_SHADER_EXES = {
+    "alanwake2.exe",
+}
+
+
+def _is_arm64_glibc_turnip(path: pathlib.Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        size = path.stat().st_size
+        if size < 64 or size > 256 * 1024 * 1024:
+            return False
+        data = path.read_bytes()
+        return (
+            data[:5] == b"\x7fELF\x02"
+            and data[18:20] == b"\xb7\x00"
+            and b"libc.so.6\0" in data
+        )
+    except OSError:
+        return False
+
+
+def _sync_dropin_turnip_drivers(home: pathlib.Path):
+    import re
+    import shutil
+    import zipfile
+
+    primary = home / ".local/share/holodor/turnip"
+    user_dirs = (
+        primary,
+        home / ".local/share/pocknix/turnip",
+        home / ".local/share/armada/turnip",
+    )
+    flash_dir = pathlib.Path("/flash/turnip")
+    try:
+        primary.mkdir(mode=0o755, parents=True, exist_ok=True)
+    except OSError:
+        return user_dirs
+
+    for scan_dir in (*user_dirs, flash_dir):
+        if not scan_dir.is_dir():
+            continue
+        try:
+            entries = sorted(scan_dir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_file() and entry.suffix.lower() == ".zip":
+                stem = re.sub(r"[^A-Za-z0-9_.\- ]+", "_", entry.stem.strip()).strip(". ")[:80]
+                if not stem:
+                    continue
+                dest_dir = primary / stem
+                dest_lib = dest_dir / TURNIP_LIBRARY
+                try:
+                    if dest_lib.is_file() and dest_lib.stat().st_mtime >= entry.stat().st_mtime:
+                        continue
+                    with zipfile.ZipFile(entry, "r") as zf:
+                        lib_m = None
+                        meta_m = None
+                        for info in zf.infolist():
+                            if info.is_dir():
+                                continue
+                            bname = pathlib.PurePosixPath(info.filename).name
+                            if bname == TURNIP_LIBRARY and info.file_size <= 256 * 1024 * 1024:
+                                lib_m = info
+                            elif bname in ("meta.json", "variant.json") and info.file_size <= 65536:
+                                meta_m = info
+                        if not lib_m:
+                            continue
+                        dest_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+                        tmp_lib = dest_dir / f".{TURNIP_LIBRARY}.tmp"
+                        with zf.open(lib_m) as src, tmp_lib.open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        os.chmod(tmp_lib, 0o755)
+                        if not _is_arm64_glibc_turnip(tmp_lib):
+                            tmp_lib.unlink(missing_ok=True)
+                            continue
+                        os.replace(tmp_lib, dest_lib)
+                        if meta_m:
+                            with zf.open(meta_m) as src, (dest_dir / "meta.json").open("wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                except (OSError, zipfile.BadZipFile):
+                    pass
+    return user_dirs
+
+
+def _resolve_turnip_library(driver: str, user_dirs) -> pathlib.Path | None:
+    if driver.startswith(TURNIP_USER_PREFIX):
+        name = driver[len(TURNIP_USER_PREFIX):]
+        if not name or "/" in name or ":" in name or name.startswith("."):
+            return None
+        for udir in (*user_dirs, pathlib.Path("/flash/turnip")):
+            cand = udir / name / TURNIP_LIBRARY
+            if _is_arm64_glibc_turnip(cand):
+                return cand
+        return None
+
+    if "/" in driver or ":" in driver or driver.startswith("."):
+        return None
+    for sdir in TURNIP_SYSTEM_DIRS:
+        for cand in (sdir / driver / "aarch64" / TURNIP_LIBRARY, sdir / driver / TURNIP_LIBRARY):
+            if _is_arm64_glibc_turnip(cand):
+                return cand
+    return None
+
+
+def apply_turnip(settings, game_id, args=()):
+    if any(k in os.environ for k in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES")):
+        return
+    home = pathlib.Path(os.environ.get("HOME", "/home/deck"))
+    user_dirs = _sync_dropin_turnip_drivers(home)
+
+    driver = str(settings.get("turnipDriver") or "").strip()
+    if not driver and os.environ.get("POCKNIX_GAME_FIXES", "1") != "0":
+        if game_id:
+            try:
+                with open(GAME_FIXES, encoding="utf-8") as f:
+                    fixes = json.load(f).get(str(game_id)) or {}
+                driver = str(fixes.get("turnip_driver") or "").strip()
+            except (OSError, ValueError):
+                pass
+        if not driver:
+            for a in args[2:]:
+                if os.path.basename(a.replace("\\", "/")).lower() in _MESH_SHADER_EXES:
+                    driver = "winnative"
+                    break
+
+    if not driver or driver in ("default", "stable"):
+        return
+
+    lib_path = _resolve_turnip_library(driver, user_dirs)
+    if not lib_path:
+        print(
+            f"pocknix-proton: Turnip driver {driver!r} not found or not an arm64 glibc library; using system default",
+            file=sys.stderr,
+        )
+        return
+
+    import hashlib
+    slug = hashlib.sha256(driver.encode("utf-8")).hexdigest()[:16]
+    cfg_dir = runtime_config_dir()
+    cfg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    manifest = cfg_dir / f"turnip-{slug}.aarch64.json"
+    tmp = manifest.with_name(f".turnip-{slug}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "file_format_version": "1.0.1",
+                    "ICD": {
+                        "library_path": str(lib_path),
+                        "api_version": "1.4.303",
+                    },
+                },
+                f,
+            )
+            f.write("\n")
+        os.replace(tmp, manifest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    manifests = [str(manifest), *GUEST_TURNIP_MANIFESTS]
+    joined = os.pathsep.join(manifests)
+    os.environ["VK_DRIVER_FILES"] = joined
+    os.environ["VK_ICD_FILENAMES"] = joined
+
+    # Isolate vkd3d-proton's pipeline cache per Turnip driver so switching drivers does not
+    # invalidate and wipe the default driver's compiled D3D12 shader cache.
+    shader_path = pathlib.Path(os.environ.get("STEAM_COMPAT_SHADER_PATH", ""))
+    if shader_path.is_absolute() and "VKD3D_SHADER_CACHE_PATH" not in os.environ:
+        vkd3d_cache = shader_path / f"vkd3d-{slug}"
+        try:
+            vkd3d_cache.mkdir(parents=True, exist_ok=True)
+            os.environ["VKD3D_SHADER_CACHE_PATH"] = str(vkd3d_cache)
+        except OSError:
+            pass
+    print(f"pocknix-proton: using Turnip driver {driver!r} ({lib_path})", file=sys.stderr)
 
 
 GAME_FIXES = "/usr/share/pocknix-steam/game-fixes.json"
@@ -561,6 +863,14 @@ def apply_engine_heuristics(args):
                         print(f"pocknix-proton: engine heuristic (Bethesda): {exe_path.name} -> {cand.name}", file=sys.stderr)
                         break
 
+        elif (exe_dir / "GameGuide").is_dir() and (exe_dir / f"{exe_path.stem}Sub.exe").is_file():
+            # Aspyr GameGuide QtWebEngine launcher wrapper (e.g. Observer):
+            # <Stem>.exe spawns a mouse-only GameGuide/QtWebEngineProcess.exe window; <Stem>Sub.exe
+            # is the real UE4 bootstrap executable.
+            sub_cand = exe_dir / f"{exe_path.stem}Sub.exe"
+            new_args[idx] = str(sub_cand)
+            print(f"pocknix-proton: engine heuristic (GameGuide): {exe_path.name} -> {sub_cand.name}", file=sys.stderr)
+
         else:
             # 3. Dual DX11/DX12 selector launcher (`<Stem>.exe` alongside `<Stem>_DX11.exe` and
             #    `<Stem>_DX12.exe`, e.g. Remedy Northlight Engine in Control Ultimate Edition):
@@ -596,6 +906,35 @@ def apply_engine_heuristics(args):
                 if flag not in lower_existing:
                     new_args.append(flag)
             print(f"pocknix-proton: engine heuristic (Northlight 2 DX12): VKD3D_CONFIG=single_queue,nodxr + -nodxr for {exe_path.name}", file=sys.stderr)
+
+        # 8. Godot 4 + .NET / CoreCLR (`data_*_windows_x86_64/coreclr.dll` or `coreclr.dll` alongside `*.pck`,
+        #    e.g. Slay the Spire 2 / MegaDot 4.5.1):
+        #    - DOTNET_EnableWriteXorExecute=0 avoids CoreCLR W^X JIT/finalizer page-protection races under FEX (FEX #5991).
+        #    - WINEDLLOVERRIDES=icu=d prevents CoreCLR from loading Wine's incomplete builtin icu.dll.
+        #    - DOTNET_GCHeapHardLimit caps CoreCLR's 64-bit GC virtual address space reservation.
+        #    - --rendering-driver vulkan forces Godot 4 onto its Vulkan renderer over Turnip.
+        has_coreclr = (exe_dir / "coreclr.dll").is_file() or any(exe_dir.glob("data_*/coreclr.dll"))
+        has_godot_pck = (exe_dir / f"{exe_path.stem}.pck").is_file() or any(exe_dir.glob("*.pck"))
+        if has_coreclr:
+            os.environ.setdefault("DOTNET_EnableWriteXorExecute", "0")
+            gc_cap = "0x100000000" if host_ram_mib() < 10000 else "0x180000000"
+            os.environ.setdefault("DOTNET_GCHeapHardLimit", gc_cap)
+            cur_ovr = os.environ.get("WINEDLLOVERRIDES", "")
+            if "icu=" not in cur_ovr:
+                os.environ["WINEDLLOVERRIDES"] = f"{cur_ovr};icu=d" if cur_ovr else "icu=d"
+            if has_godot_pck and "--rendering-driver" not in [x.lower() for x in new_args]:
+                new_args.extend(["--rendering-driver", "vulkan"])
+            print(f"pocknix-proton: engine heuristic (.NET CoreCLR / Godot): W^X=0, icu=d, GCHeapHardLimit={gc_cap} for {exe_path.name}", file=sys.stderr)
+
+        # 9. Bundled Java / HotSpot JRE (`jre/bin/javaw.exe`, `jre/bin/java.exe`, `jre/bin/server/jvm.dll`,
+        #    e.g. Slay the Spire, Project Zomboid, Necesse):
+        #    Disable faulting implicit null-check probes (`cmp rax, [reg]`) and Tier 3 MDO flag-clobbering
+        #    counters so HotSpot runs cleanly under FEX (FEX #6074).
+        if (exe_dir / "jre").is_dir() or (exe_dir / "jre64").is_dir():
+            jvm_flags = "-XX:+IgnoreUnrecognizedVMOptions -XX:-ImplicitNullChecks -XX:TieredStopAtLevel=1 -XX:-UseZGC"
+            os.environ.setdefault("_JAVA_OPTIONS", jvm_flags)
+            os.environ.setdefault("JAVA_TOOL_OPTIONS", jvm_flags)
+            print(f"pocknix-proton: engine heuristic (HotSpot JRE): set _JAVA_OPTIONS for {exe_path.name}", file=sys.stderr)
     return new_args
 
 
@@ -650,10 +989,32 @@ def _upsert_ini_keys(path: pathlib.Path, sections_dict: dict):
         print(f"pocknix-proton: failed to seed ini {path}: {exc}", file=sys.stderr)
 
 
+def _default_render_res():
+    # Default render resolution for first-launch Low presets:
+    # - 1280x960 (4:3) on native 4:3 DSI panels (e.g. Retroid Pocket Nova 1280x960, RP Mini V2)
+    #   when undocked (no external DP/HDMI connector active), so games fill the 4:3 panel without
+    #   16:9 letterbox bars.
+    # - 1280x720 (16:9) on 16:9 panels (RP5, RP6, Odin 2/3) or when docked to an external display.
+    try:
+        drm = pathlib.Path("/sys/class/drm")
+        if drm.is_dir():
+            for st in drm.glob("card*-*"):
+                if "-DSI-" not in st.name and (st / "status").is_file():
+                    if (st / "status").read_text(encoding="utf-8", errors="ignore").strip() == "connected":
+                        return 1280, 720
+            for mfile in drm.glob("card*-DSI-*/modes"):
+                modes = mfile.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if any(m.strip() in ("1280x960", "960x1280") for m in modes):
+                    return 1280, 960
+    except OSError:
+        pass
+    return 1280, 720
+
+
 def apply_engine_graphics_defaults(args, settings):
-    # Seed 1280x720 + Low graphics presets on a game's first launch so handheld users get
-    # 60 FPS out of the box without digging through menus, while preserving any subsequent
-    # user adjustments once the `pocknix-gfx-defaults-seeded` marker exists in compatdata.
+    # Seed 1280x720 (or 1280x960 on 4:3 panels) + Low graphics presets on a game's first launch
+    # so handheld users get 60 FPS out of the box without digging through menus, while preserving
+    # any subsequent user adjustments once the `pocknix-gfx-defaults-seeded` marker exists in compatdata.
     if os.environ.get("POCKNIX_DEFAULT_720P_LOW", "1") == "0" or settings.get("default720pLow") is False:
         return args
     if len(args) < 2 or args[1] not in ("waitforexitandrun", "run"):
@@ -666,6 +1027,9 @@ def apply_engine_graphics_defaults(args, settings):
     marker = compat / "pocknix-gfx-defaults-seeded"
     first_seed = not marker.exists()
     sm8250 = _is_sm8250()
+    def_w, def_h = _default_render_res()
+    def_res = f"{def_w}x{def_h}"
+    out_w, out_h = (1920, 1080) if def_h == 720 else (def_w, def_h)
 
     exe_path = None
     for a in args[2:]:
@@ -693,10 +1057,10 @@ def apply_engine_graphics_defaults(args, settings):
         ue_sections = {}
         if first_seed:
             ue_res_keys = {
-                "ResolutionSizeX": "1280",
-                "ResolutionSizeY": "720",
-                "LastUserConfirmedResolutionSizeX": "1280",
-                "LastUserConfirmedResolutionSizeY": "720",
+                "ResolutionSizeX": str(def_w),
+                "ResolutionSizeY": str(def_h),
+                "LastUserConfirmedResolutionSizeX": str(def_w),
+                "LastUserConfirmedResolutionSizeY": str(def_h),
                 "FullscreenMode": "0",
                 "LastConfirmedFullscreenMode": "0",
                 "PreferredFullscreenMode": "0",
@@ -746,7 +1110,7 @@ def apply_engine_graphics_defaults(args, settings):
                     _upsert_ini_keys(t, ue_sections)
             seeded_any = True
             if first_seed:
-                print(f"pocknix-proton: seeded UE4/UE5 1280x720 Low defaults for {[p.name for p in ue_projects]}", file=sys.stderr)
+                print(f"pocknix-proton: seeded UE4/UE5 {def_res} Low defaults for {[p.name for p in ue_projects]}", file=sys.stderr)
 
     # 2. Remedy Northlight Engine (`renderer.ini` in game dir or `AppData/Local/Remedy/<Game>/renderer.ini`)
     renderer_ini = exe_dir / "renderer.ini"
@@ -761,10 +1125,10 @@ def apply_engine_graphics_defaults(args, settings):
             json.dumps(
                 {
                     "objectType": "rend::UserRendererSettings",
-                    "m_iOutputResolutionX": 1920,
-                    "m_iOutputResolutionY": 1080,
-                    "m_iRenderResolutionX": 1280,
-                    "m_iRenderResolutionY": 720,
+                    "m_iOutputResolutionX": out_w,
+                    "m_iOutputResolutionY": out_h,
+                    "m_iRenderResolutionX": def_w,
+                    "m_iRenderResolutionY": def_h,
                     "m_eFullscreenMode": 1,
                     "m_bVSync": False,
                     "m_eQualityPreset": 0,
@@ -775,7 +1139,7 @@ def apply_engine_graphics_defaults(args, settings):
             encoding="utf-8",
         )
         seeded_any = True
-        print(f"pocknix-proton: seeded Northlight 2 1280x720 Low defaults in {cr_ini}", file=sys.stderr)
+        print(f"pocknix-proton: seeded Northlight 2 {def_res} Low defaults in {cr_ini}", file=sys.stderr)
     if first_seed and remedy_inis:
         for r_ini in remedy_inis:
             try:
@@ -784,10 +1148,10 @@ def apply_engine_graphics_defaults(args, settings):
                     bak = r_ini.with_name("renderer.ini.pocknix-orig")
                     if not bak.exists():
                         bak.write_text(r_ini.read_text(encoding="utf-8", errors="ignore"), encoding="utf-8")
-                    data["m_iOutputResolutionX"] = 1920
-                    data["m_iOutputResolutionY"] = 1080
-                    data["m_iRenderResolutionX"] = 1280
-                    data["m_iRenderResolutionY"] = 720
+                    data["m_iOutputResolutionX"] = out_w
+                    data["m_iOutputResolutionY"] = out_h
+                    data["m_iRenderResolutionX"] = def_w
+                    data["m_iRenderResolutionY"] = def_h
                     for k in (
                         "m_eVolumeLightQuality", "m_eVolumetricSpotLightQuality",
                         "m_eShadowResolutionQuality", "m_eShadowFilteringQuality",
@@ -802,7 +1166,7 @@ def apply_engine_graphics_defaults(args, settings):
                         data["m_eTextureResolution"] = 0
                     r_ini.write_text(json.dumps(data, indent="\t") + "\n", encoding="utf-8")
                     seeded_any = True
-                    print(f"pocknix-proton: seeded Northlight 1280x720 Low defaults in {r_ini}", file=sys.stderr)
+                    print(f"pocknix-proton: seeded Northlight {def_res} Low defaults in {r_ini}", file=sys.stderr)
             except (OSError, ValueError):
                 pass
 
@@ -823,15 +1187,16 @@ def apply_engine_graphics_defaults(args, settings):
                 except OSError:
                     pass
 
-    # 3. PlatinumGames NieR:Automata (`NieRAutomata.exe` -> `Documents/My Games/NieR_Automata/SystemData.dat`)
+    # 3. PlatinumGames (`NieRAutomata.exe` -> `Documents/My Games/NieR_Automata/SystemData.dat`,
+    #    `Vanquish.exe` -> `Documents/Vanquish/system_data` & `system_data2`)
     if first_seed and exe_path.name.lower() == "nierautomata.exe":
         sys_dat = pfx / "drive_c/users/steamuser/Documents/My Games/NieR_Automata/SystemData.dat"
         try:
             if sys_dat.is_file():
                 raw = bytearray(sys_dat.read_bytes())
                 if len(raw) >= 0x90:
-                    raw[0x60:0x64] = (1280).to_bytes(4, "little")
-                    raw[0x64:0x68] = (720).to_bytes(4, "little")
+                    raw[0x60:0x64] = (def_w).to_bytes(4, "little")
+                    raw[0x64:0x68] = (def_h).to_bytes(4, "little")
                     raw[0x68:0x6C] = (0).to_bytes(4, "little")     # Windowed (Gamescope scales cleanly)
                     raw[0x70:0x74] = (0).to_bytes(4, "little")     # VSync Off
                     raw[0x74:0x78] = (0).to_bytes(4, "little")     # AA Off
@@ -842,9 +1207,45 @@ def apply_engine_graphics_defaults(args, settings):
                     raw[0x88:0x8C] = (0).to_bytes(4, "little")     # Ambient Occlusion Off
                     sys_dat.write_bytes(bytes(raw))
                     seeded_any = True
-                    print("pocknix-proton: seeded NieR:Automata 1280x720 Low in SystemData.dat", file=sys.stderr)
+                    print(f"pocknix-proton: seeded NieR:Automata {def_res} Low in SystemData.dat", file=sys.stderr)
         except OSError:
             pass
+    elif first_seed and exe_path.name.lower() == "vanquish.exe":
+        vanq_doc = pfx / "drive_c/users/steamuser/Documents/Vanquish"
+        vanq_targets = [vanq_doc / "system_data", vanq_doc / "system_data2"]
+        steam_root = compat.parent.parent.parent
+        if (steam_root / "userdata").is_dir():
+            vanq_targets.extend((steam_root / "userdata").glob("*/460810/remote/system_data"))
+            vanq_targets.extend((steam_root / "userdata").glob("*/460810/remote/system_data2"))
+        patched_bytes = None
+        for sd in vanq_targets:
+            try:
+                if sd.is_file():
+                    raw = bytearray(sd.read_bytes())
+                    if len(raw) == 11776 and int.from_bytes(raw[0:4], "little") == 0x20090217:
+                        old_idx = raw[0x1BED]
+                        new_idx = 2  # 1280x720
+                        if old_idx != new_idx:
+                            delta = (new_idx - old_idx) << 8
+                            c1 = (int.from_bytes(raw[0x0C:0x10], "little") + delta) & 0xFFFFFFFF
+                            c2 = (int.from_bytes(raw[0x14:0x18], "little") + delta) & 0xFFFFFFFF
+                            raw[0x1BED] = new_idx
+                            raw[0x0C:0x10] = c1.to_bytes(4, "little")
+                            raw[0x14:0x18] = c2.to_bytes(4, "little")
+                            sd.write_bytes(bytes(raw))
+                        patched_bytes = bytes(raw)
+                        seeded_any = True
+            except OSError:
+                pass
+        if patched_bytes is not None:
+            try:
+                vanq_doc.mkdir(parents=True, exist_ok=True)
+                for fn in ("system_data", "system_data2"):
+                    if not (vanq_doc / fn).is_file():
+                        (vanq_doc / fn).write_bytes(patched_bytes)
+                print("pocknix-proton: seeded Vanquish 1280x720 in system_data", file=sys.stderr)
+            except OSError:
+                pass
 
     # 4. FromSoftware (`eldenring.exe` / `sekiro.exe` -> `AppData/Roaming/<Game>/GraphicsConfig.xml` UTF-16)
     fromsoft_map = {
@@ -860,12 +1261,12 @@ def apply_engine_graphics_defaults(args, settings):
             xml_content = (
                 '<?xml version="1.0" encoding="UTF-16" ?>\r\n'
                 "<config><ScreenMode>FULLSCREEN</ScreenMode>\r\n"
-                "<Resolution-WindowScreenWidth>1280</Resolution-WindowScreenWidth>\r\n"
-                "<Resolution-WindowScreenHeight>720</Resolution-WindowScreenHeight>\r\n"
-                "<Resolution-FullScreenWidth>1280</Resolution-FullScreenWidth>\r\n"
-                "<Resolution-FullScreenHeight>720</Resolution-FullScreenHeight>\r\n"
-                "<Resolution-BorderlessScreenWidth>1280</Resolution-BorderlessScreenWidth>\r\n"
-                "<Resolution-BorderlessScreenHeight>720</Resolution-BorderlessScreenHeight>\r\n"
+                f"<Resolution-WindowScreenWidth>{def_w}</Resolution-WindowScreenWidth>\r\n"
+                f"<Resolution-WindowScreenHeight>{def_h}</Resolution-WindowScreenHeight>\r\n"
+                f"<Resolution-FullScreenWidth>{def_w}</Resolution-FullScreenWidth>\r\n"
+                f"<Resolution-FullScreenHeight>{def_h}</Resolution-FullScreenHeight>\r\n"
+                f"<Resolution-BorderlessScreenWidth>{def_w}</Resolution-BorderlessScreenWidth>\r\n"
+                f"<Resolution-BorderlessScreenHeight>{def_h}</Resolution-BorderlessScreenHeight>\r\n"
                 "<Auto-detectBestRenderingSettings>OFF</Auto-detectBestRenderingSettings>\r\n"
                 "<QualitySetting>LOW</QualitySetting>\r\n"
                 "<TextureQuality>LOW</TextureQuality>\r\n"
@@ -888,7 +1289,7 @@ def apply_engine_graphics_defaults(args, settings):
             )
             er_xml.write_bytes(xml_content.encode("utf-16"))
             seeded_any = True
-            print(f"pocknix-proton: seeded {fs_dir} 1280x720 Low in GraphicsConfig.xml", file=sys.stderr)
+            print(f"pocknix-proton: seeded {fs_dir} {def_res} Low in GraphicsConfig.xml", file=sys.stderr)
         except OSError:
             pass
 
@@ -897,9 +1298,9 @@ def apply_engine_graphics_defaults(args, settings):
     if is_unity and first_seed:
         lower_args = [x.lower() for x in args]
         if "-screen-width" not in lower_args and "-screen-height" not in lower_args:
-            args = [*args, "-screen-width", "1280", "-screen-height", "720"]
+            args = [*args, "-screen-width", str(def_w), "-screen-height", str(def_h)]
             seeded_any = True
-            print(f"pocknix-proton: seeded Unity 1280x720 launch args for {exe_path.name}", file=sys.stderr)
+            print(f"pocknix-proton: seeded Unity {def_res} launch args for {exe_path.name}", file=sys.stderr)
         # Risk of Rain 2 executes userdata/*/632360/remote/UserProfiles/config.cfg after Unity
         # parses CLI args; rewrite `resolution 1920x1080...` and heavy post-processing convars on first seed.
         if exe_path.name.lower() == "risk of rain 2.exe":
@@ -907,7 +1308,7 @@ def apply_engine_graphics_defaults(args, settings):
             if (steam_root / "userdata").is_dir():
                 import re
                 ror2_overrides = {
-                    "resolution": "1280x720x60",
+                    "resolution": f"{def_res}x60",
                     "vsync_count": "0",
                     "intro_skip": "1",
                     "splash_skip": "1",
@@ -935,9 +1336,127 @@ def apply_engine_graphics_defaults(args, settings):
                         for k, v in ror2_overrides.items():
                             txt = re.sub(rf"\b{k}\s+[^;]+;", f"{k} {v};", txt)
                         cfg.write_text(txt, encoding="utf-8")
-                        print(f"pocknix-proton: seeded Risk of Rain 2 1280x720 Low in {cfg}", file=sys.stderr)
+                        print(f"pocknix-proton: seeded Risk of Rain 2 {def_res} Low in {cfg}", file=sys.stderr)
                     except OSError:
                         pass
+        elif exe_path.name.lower() == "signalis.exe":
+            import re
+            sig_overrides = {
+                "resolutionw": str(def_w),
+                "resolutionh": str(def_h),
+                "vsync": "false",
+                "fogfx": "false",
+                "mirrorfx": "false",
+            }
+            for s_ini in (exe_dir / "SIGNALIS_Data/save").glob("*/settings.ini"):
+                try:
+                    txt = s_ini.read_text(encoding="utf-8", errors="ignore")
+                    for k, v in sig_overrides.items():
+                        txt = re.sub(rf"(?m)^{k}=.*$", f"{k}={v}", txt)
+                    s_ini.write_text(txt, encoding="utf-8")
+                    print(f"pocknix-proton: seeded SIGNALIS {def_res} Low in {s_ini}", file=sys.stderr)
+                except OSError:
+                    pass
+        elif exe_path.name.lower() == "subnautica.exe":
+            sn_opt = exe_dir / "SNAppData/SavedGames/options/options.bin"
+            try:
+                if not sn_opt.exists():
+                    sn_opt.parent.mkdir(parents=True, exist_ok=True)
+                    payload = (
+                        b"\x1a\x12\n\x0eGraphics/VSync\x10\x00"
+                        b"\x1a!\n\x1dInputSystem/ControllerEnabled\x10\x01"
+                        b"\x1a\x14\n\x10Misc/NewsEnabled\x10\x00"
+                        b"\" \n\x1cGraphics/WaterSurfaceQuality\x10\x00"
+                        b"\"\x14\n\x10Graphics/Quality\x10\x00"
+                        b"\"\x1d\n\x19Graphics/AntiAliasingMode\x10\x00"
+                        b"\"$\n Graphics/AmbientOcclusionQuality\x10\x00"
+                        b"\"*\n&Graphics/ScreenSpaceReflectionsQuality\x10\x00"
+                        b"\"\x1e\n\x1aGraphics/MotionBlurQuality\x10\x00"
+                        b"\"\x0b\n\x07Version\x10\n"
+                    )
+                    plen = len(payload)
+                    varint = bytearray()
+                    while plen > 0x7F:
+                        varint.append((plen & 0x7F) | 0x80)
+                        plen >>= 7
+                    varint.append(plen)
+                    sn_opt.write_bytes(bytes(varint) + payload)
+                    print(f"pocknix-proton: seeded Subnautica Low + Controller in {sn_opt}", file=sys.stderr)
+                else:
+                    raw = sn_opt.read_bytes()
+                    patched = (
+                        raw.replace(b"\n\x1dInputSystem/ControllerEnabled\x10\x00", b"\n\x1dInputSystem/ControllerEnabled\x10\x01")
+                        .replace(b"\n\x10Misc/NewsEnabled\x10\x01", b"\n\x10Misc/NewsEnabled\x10\x00")
+                        .replace(b"\n\x0eGraphics/VSync\x10\x01", b"\n\x0eGraphics/VSync\x10\x00")
+                        .replace(b"\n\x1cGraphics/WaterSurfaceQuality\x10\x01", b"\n\x1cGraphics/WaterSurfaceQuality\x10\x00")
+                        .replace(b"\n\x1cGraphics/WaterSurfaceQuality\x10\x02", b"\n\x1cGraphics/WaterSurfaceQuality\x10\x00")
+                        .replace(b"\n\x10Graphics/Quality\x10\x01", b"\n\x10Graphics/Quality\x10\x00")
+                        .replace(b"\n\x10Graphics/Quality\x10\x02", b"\n\x10Graphics/Quality\x10\x00")
+                    )
+                    if patched != raw:
+                        sn_opt.write_bytes(patched)
+                        print(f"pocknix-proton: patched Subnautica Low + Controller in {sn_opt}", file=sys.stderr)
+            except OSError:
+                pass
+        elif exe_path.name.lower() == "outerwilds.exe":
+            ow_dir = pfx / "drive_c/users/steamuser/AppData/LocalLow/Mobius Digital/Outer Wilds"
+            ow_gfx = json.dumps(
+                {
+                    "fullScreen": True,
+                    "displayNumber": 0,
+                    "aspectRatio": 1 if def_w * 3 == def_h * 4 else 4,
+                    "displayResWidth": def_w,
+                    "displayResHeight": def_h,
+                    "refreshRate": 60,
+                    "antiAlias": 0,
+                    "antiAliasQuality": 0,
+                    "textureQuality": 1,
+                    "oceanQuality": 0,
+                    "shadowQuality": 0,
+                    "ambientOcclusionQuality": 0,
+                    "vSyncEnabled": False,
+                    "lightingQuality": 0,
+                    "consolePerformanceMode": True,
+                    "gammaValue": 0.5,
+                    "fieldOfView": 70.0,
+                    "dithering": 0.1,
+                }
+            )
+            try:
+                ow_dir.mkdir(parents=True, exist_ok=True)
+                (ow_dir / "graphics.owsett").write_text(ow_gfx, encoding="utf-8")
+                for prof_dir in (ow_dir / "SteamSaves").glob("*"):
+                    if prof_dir.is_dir():
+                        (prof_dir / "graphics.owsett").write_text(ow_gfx, encoding="utf-8")
+                print(f"pocknix-proton: seeded Outer Wilds {def_res} Low in {ow_dir}", file=sys.stderr)
+            except OSError:
+                pass
+    elif is_unity and exe_path and exe_path.name.lower() == "outerwilds.exe":
+        ow_saves = pfx / "drive_c/users/steamuser/AppData/LocalLow/Mobius Digital/Outer Wilds/SteamSaves"
+        if ow_saves.is_dir():
+            for prof_dir in ow_saves.glob("*"):
+                if prof_dir.is_dir() and not (prof_dir / "graphics.owsett").exists():
+                    try:
+                        base_gfx = ow_saves.parent / "graphics.owsett"
+                        if base_gfx.is_file():
+                            (prof_dir / "graphics.owsett").write_bytes(base_gfx.read_bytes())
+                    except OSError:
+                        pass
+    elif is_unity and exe_path and exe_path.name.lower() == "subnautica.exe":
+        # Even after first_seed, Steam Cloud sync can overwrite options.bin with PC defaults
+        # (ControllerEnabled=0, NewsEnabled=1), locking out handheld navigation.
+        sn_opt = exe_dir / "SNAppData/SavedGames/options/options.bin"
+        if sn_opt.is_file():
+            try:
+                raw = sn_opt.read_bytes()
+                patched = (
+                    raw.replace(b"\n\x1dInputSystem/ControllerEnabled\x10\x00", b"\n\x1dInputSystem/ControllerEnabled\x10\x01")
+                    .replace(b"\n\x10Misc/NewsEnabled\x10\x01", b"\n\x10Misc/NewsEnabled\x10\x00")
+                )
+                if patched != raw:
+                    sn_opt.write_bytes(patched)
+            except OSError:
+                pass
 
     # 6. Bethesda Creation Engine (`SkyrimSE.exe` -> `Documents/My Games/Skyrim Special Edition/SkyrimPrefs.ini`)
     if first_seed and exe_path.name.lower() == "skyrimse.exe":
@@ -951,8 +1470,8 @@ def apply_engine_graphics_defaults(args, settings):
                 sky_ini,
                 {
                     "Display": {
-                        "iSize W": "1280",
-                        "iSize H": "720",
+                        "iSize W": str(def_w),
+                        "iSize H": str(def_h),
                         "bFull Screen": "1",
                         "bBorderless": "1",
                         "iShadowMapResolution": "512",
@@ -978,7 +1497,89 @@ def apply_engine_graphics_defaults(args, settings):
                 },
             )
             seeded_any = True
-            print(f"pocknix-proton: seeded Skyrim SE 1280x720 Low in {sky_ini}", file=sys.stderr)
+            print(f"pocknix-proton: seeded Skyrim SE {def_res} Low in {sky_ini}", file=sys.stderr)
+        except OSError:
+            pass
+
+    # 6b. Bethesda Gamebryo / Creation Engine Fallout (`FalloutNV.exe`, `Fallout3.exe`, `Fallout4.exe`)
+    #     `Fallout_default.ini` omits `iSize W` / `iSize H`; if `FalloutNVLauncher.exe` is bypassed
+    #     before `FalloutPrefs.ini` has non-zero `iSize W` / `iSize H`, `FalloutNV.exe` spawns
+    #     `FalloutNVLauncher.exe` and exits.
+    if first_seed and exe_path.name.lower() in ("falloutnv.exe", "fallout3.exe"):
+        fnv_game_dir = "FalloutNV" if exe_path.name.lower() == "falloutnv.exe" else "Fallout3"
+        fnv_doc_dir = pfx / f"drive_c/users/steamuser/Documents/My Games/{fnv_game_dir}"
+        default_ini = exe_dir / "Fallout_default.ini"
+        low_ini = exe_dir / "low.ini"
+        try:
+            fnv_doc_dir.mkdir(parents=True, exist_ok=True)
+            for target_name in ("FalloutPrefs.ini", "FALLOUT.INI"):
+                target_ini = fnv_doc_dir / target_name
+                if not target_ini.exists() and default_ini.is_file():
+                    base_bytes = default_ini.read_bytes()
+                    if target_name == "FalloutPrefs.ini" and low_ini.is_file():
+                        base_bytes += b"\r\n" + low_ini.read_bytes()
+                    target_ini.write_bytes(base_bytes)
+                _upsert_ini_keys(
+                    target_ini,
+                    {
+                        "Display": {
+                            "iSize W": str(def_w),
+                            "iSize H": str(def_h),
+                            "bFull Screen": "1",
+                            "iMultiSample": "0",
+                            "iWaterMultisamples": "0",
+                            "bDrawShadows": "0",
+                            "iShadowMapResolution": "256",
+                        },
+                        "Imagespace": {
+                            "bDoDepthOfField": "0",
+                        },
+                        "Water": {
+                            "bUseWaterReflections": "0",
+                            "bUseWaterRefractions": "0",
+                        },
+                    },
+                )
+            seeded_any = True
+            print(f"pocknix-proton: seeded {fnv_game_dir} {def_res} Low in {fnv_doc_dir}", file=sys.stderr)
+        except OSError:
+            pass
+    elif first_seed and exe_path.name.lower() == "fallout4.exe":
+        fo4_ini = pfx / "drive_c/users/steamuser/Documents/My Games/Fallout4/Fallout4Prefs.ini"
+        default_ini = exe_dir / "Fallout4/Fallout4Prefs.ini"
+        try:
+            if not fo4_ini.exists() and default_ini.is_file():
+                fo4_ini.parent.mkdir(parents=True, exist_ok=True)
+                fo4_ini.write_bytes(default_ini.read_bytes())
+            _upsert_ini_keys(
+                fo4_ini,
+                {
+                    "Display": {
+                        "iSize W": str(def_w),
+                        "iSize H": str(def_h),
+                        "bFull Screen": "1",
+                        "bBorderless": "1",
+                        "iShadowMapResolution": "512",
+                        "fShadowDistance": "3000.0000",
+                        "fDirShadowDistance": "3000.0000",
+                        "bVolumetricLightingEnable": "0",
+                        "iVolumetricLightingQuality": "0",
+                        "bSAOEnable": "0",
+                        "sAntiAliasing": "FXAA",
+                    },
+                    "Imagespace": {
+                        "bDoDepthOfField": "0",
+                        "bScreenSpaceBokeh": "0",
+                        "bMBEnable": "0",
+                        "bLensFlare": "0",
+                    },
+                    "Water": {
+                        "bUseWaterReflections": "0",
+                    },
+                },
+            )
+            seeded_any = True
+            print(f"pocknix-proton: seeded Fallout 4 {def_res} Low in {fo4_ini}", file=sys.stderr)
         except OSError:
             pass
 
@@ -1004,8 +1605,8 @@ def apply_engine_graphics_defaults(args, settings):
                     }
                 ]
                 lines.extend([
-                    "r_Width = 1280",
-                    "r_Height = 720",
+                    f"r_Width = {def_w}",
+                    f"r_Height = {def_h}",
                     "r_Fullscreen = 1",
                     "r_FullscreenWindow = 0",
                     "r_VSync = 0",
@@ -1019,7 +1620,7 @@ def apply_engine_graphics_defaults(args, settings):
                 seeded_any = True
             except OSError:
                 pass
-        print("pocknix-proton: seeded Prey 1280x720 Low in game.cfg", file=sys.stderr)
+        print(f"pocknix-proton: seeded Prey {def_res} Low in game.cfg", file=sys.stderr)
 
     # 8. Hello Games No Man's Sky (`NMS.exe` -> `Binaries/SETTINGS/TKGRAPHICSSETTINGS.MXML`)
     if first_seed and exe_path.name.lower() == "nms.exe":
@@ -1028,8 +1629,8 @@ def apply_engine_graphics_defaults(args, settings):
             try:
                 import re
                 txt = nms_xml.read_text(encoding="utf-8", errors="ignore")
-                txt = re.sub(r'(<Property name="ResolutionWidth" value=")\d+(")', r"\g<1>1280\2", txt)
-                txt = re.sub(r'(<Property name="ResolutionHeight" value=")\d+(")', r"\g<1>720\2", txt)
+                txt = re.sub(r'(<Property name="ResolutionWidth" value=")\d+(")', rf"\g<1>{def_w}\2", txt)
+                txt = re.sub(r'(<Property name="ResolutionHeight" value=")\d+(")', rf"\g<1>{def_h}\2", txt)
                 txt = re.sub(r'(<Property name="FullScreen" value=")[a-z]+(")', r"\g<1>true\2", txt)
                 txt = re.sub(r'(<Property name="Borderless" value=")[a-z]+(")', r"\g<1>false\2", txt)
                 txt = re.sub(r'(<Property name="GraphicDetail" value=")[A-Za-z]+(")', r"\g<1>Low\2", txt)
@@ -1041,7 +1642,7 @@ def apply_engine_graphics_defaults(args, settings):
                 txt = re.sub(r'(<Property name="MotionBlurStrength" value=")[0-9.]+(")', r"\g<1>0.000000\2", txt)
                 nms_xml.write_text(txt, encoding="utf-8")
                 seeded_any = True
-                print(f"pocknix-proton: seeded No Man's Sky 1280x720 Low in {nms_xml}", file=sys.stderr)
+                print(f"pocknix-proton: seeded No Man's Sky {def_res} Low in {nms_xml}", file=sys.stderr)
             except OSError:
                 pass
 
@@ -1060,7 +1661,7 @@ def apply_engine_graphics_defaults(args, settings):
                 "HasSetup": "true",
             },
             "Viewport": {
-                "Resolution": '"1280x720"',
+                "Resolution": f'"{def_res}"',
                 "FullScreenMode": "2",
                 "VSync": "false",
             },
@@ -1121,7 +1722,20 @@ def apply_engine_graphics_defaults(args, settings):
         for fname in ("user.settings", "dx12user.settings"):
             _upsert_ini_keys(w3_dir / fname, w3_sections)
         seeded_any = True
-        print(f"pocknix-proton: seeded The Witcher 3 1280x720 Low in {w3_dir}", file=sys.stderr)
+        print(f"pocknix-proton: seeded The Witcher 3 {def_res} Low in {w3_dir}", file=sys.stderr)
+
+    # 10. Slay the Spire (`SlayTheSpire.exe` / `desktop-1.0.jar` -> `info.displayconfig`):
+    #     Seed borderless fullscreen at native panel / default render resolution (60 FPS, VSync off)
+    #     if missing so LWJGL 2 (`WindowsDisplay`) does not pick an unsupported exclusive mode on first boot.
+    if exe_path.name.lower() == "slaythespire.exe" or (exe_dir / "desktop-1.0.jar").is_file():
+        sts_cfg = exe_dir / "info.displayconfig"
+        if not sts_cfg.is_file():
+            try:
+                sts_cfg.write_text(f"{def_w}\n{def_h}\n60\nfalse\ntrue\nfalse\n", encoding="utf-8")
+                seeded_any = True
+                print(f"pocknix-proton: seeded Slay the Spire info.displayconfig ({def_w}x{def_h} borderless)", file=sys.stderr)
+            except OSError:
+                pass
 
     if first_seed and seeded_any:
         try:
@@ -1178,7 +1792,11 @@ def apply_game_fixes(game_id, args):
         except OSError as exc:
             print(f"pocknix-proton: game fix failed for {path}: {exc}", file=sys.stderr)
     for name, value in fixes.get("env", {}).items():
-        os.environ.setdefault(name, value)
+        if name == "WINEDLLOVERRIDES" and os.environ.get("WINEDLLOVERRIDES"):
+            if value not in os.environ["WINEDLLOVERRIDES"]:
+                os.environ["WINEDLLOVERRIDES"] = f"{os.environ['WINEDLLOVERRIDES']};{value}"
+        else:
+            os.environ.setdefault(name, value)
     # exe: {"from": "launcher.exe", "to": "game.exe"}: run a different executable from the same
     # directory (anti-cheat launchers that cannot start here; the game itself runs offline)
     sub = fixes.get("exe")
@@ -1199,20 +1817,116 @@ def apply_game_fixes(game_id, args):
     return args
 
 
+def _sanitize_evaluator_script(args):
+    # Steam's first-launch Install=1 pass invokes:
+    #   proton run .../legacycompat/iscriptevaluator.exe legacycompat\evaluatorscript_<appid>.vdf
+    # Running Steamworks Shared (228980) VC_redist Burn installers or Jun2010 DXSETUP.exe under
+    # Wine/FEX takes 5-15 minutes of CAB extraction and can clobber Proton's builtin ucrtbase.dll,
+    # whereas Proton's default prefix already ships all VC++/D3DX9-11/XAudio2/XInput libraries.
+    # Moreover, Steam runs Install=1 (iscriptevaluator.exe) BEFORE transitioning to "In-Game" and
+    # pausing background downloads, so booting Wine for a no-op CommonRedist script contends with
+    # background depot downloads on microSD storage. If the evaluator script only runs CommonRedist
+    # installers (no custom "registry" entries), fast-forward by exiting 0 immediately.
+    if not any("iscriptevaluator.exe" in a.lower() for a in args):
+        return
+    import re
+    steam_dir = pathlib.Path.home() / ".local/share/Steam"
+    compat = os.environ.get("STEAM_COMPAT_DATA_PATH", "")
+    eval_marker = pathlib.Path(compat) / "pocknix-eval-ok" if compat else None
+    if eval_marker and eval_marker.is_file():
+        print("pocknix-proton: skipping already-completed evaluatorscript", file=sys.stderr)
+        sys.exit(0)
+    has_custom_work = False
+    for a in args:
+        if "evaluatorscript_" not in a:
+            continue
+        rel = a.replace("\\", "/").lstrip("/")
+        vdf = steam_dir / rel
+        if not vdf.is_file():
+            continue
+        try:
+            txt = vdf.read_text(encoding="utf-8", errors="ignore")
+            new_txt = re.sub(
+                r'^\s*"command\s+\d+"\s+"[^"]*"\r?\n',
+                "",
+                txt,
+                flags=re.IGNORECASE | re.MULTILINE,
+            )
+            new_txt = re.sub(
+                r'("process\s+(\d+)"\s+)"[^"]*(?:_CommonRedist|vcredist|vc_redist|dxsetup|dotnet)[^"]*"',
+                r'\1"C:\\\\windows\\\\system32\\\\rundll32.exe"',
+                new_txt,
+                flags=re.IGNORECASE,
+            )
+            if new_txt != txt:
+                vdf.write_text(new_txt, encoding="utf-8")
+                print(f"pocknix-proton: fast-forwarded CommonRedist in {vdf.name}", file=sys.stderr)
+            if re.search(r'"registry"', new_txt, flags=re.IGNORECASE):
+                has_custom_work = True
+            for m in re.finditer(r'"process\s+\d+"\s+"([^"]+)"', new_txt, flags=re.IGNORECASE):
+                if "rundll32.exe" not in m.group(1).lower() and "cmd.exe" not in m.group(1).lower():
+                    has_custom_work = True
+        except OSError:
+            has_custom_work = True
+    if not has_custom_work:
+        if eval_marker and eval_marker.parent.is_dir():
+            try:
+                eval_marker.write_text("")
+            except OSError:
+                pass
+        print("pocknix-proton: fast-forwarded CommonRedist-only evaluatorscript (exit 0)", file=sys.stderr)
+        sys.exit(0)
+
+
+def _sync_prefix_fex_dlls(real_proton):
+    # Ensure existing Wine prefixes always have the tool's latest libarm64ecfex.dll / libwow64fex.dll
+    # even when the Proton version string in compatibilitytool.vdf hasn't changed across a pkgrel bump.
+    compat = os.environ.get("STEAM_COMPAT_DATA_PATH", "")
+    if not compat:
+        return
+    sys32 = pathlib.Path(compat) / "pfx/drive_c/windows/system32"
+    if not sys32.is_dir():
+        return
+    src_dir = pathlib.Path(real_proton).resolve().parent / "files/lib/wine/aarch64-windows"
+    if not src_dir.is_dir():
+        src_dir = pathlib.Path("/usr/share/steam/compatibilitytools.d/proton-cachyos/files/lib/wine/aarch64-windows")
+    if not src_dir.is_dir():
+        return
+    import shutil
+    for dll in ("libarm64ecfex.dll", "libwow64fex.dll"):
+        src = src_dir / dll
+        dst = sys32 / dll
+        if not src.is_file():
+            continue
+        try:
+            if dst.is_symlink() or not dst.is_file():
+                continue
+            if src.stat().st_size != dst.stat().st_size or int(src.stat().st_mtime) != int(dst.stat().st_mtime):
+                shutil.copy2(src, dst)
+                print(f"pocknix-proton: synced updated {dll} into prefix {compat}", file=sys.stderr)
+        except OSError:
+            pass
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit("usage: pocknix-proton-wrapper PROTON_ENTRYPOINT [ARGS...]")
 
     real_proton = sys.argv[1]
     args = [real_proton, *sys.argv[2:]]
+    _sanitize_evaluator_script(args)
+    _sync_prefix_fex_dlls(real_proton)
     game_id = appid()
     settings = {}
     try:
         contract = load_fex_contract()
         settings = merged_settings(load_tweaks(contract["defaults"]), game_id)
-        write_fex_config(settings, game_id, contract["profiles"])
+        write_fex_config(settings, game_id, contract["profiles"], args=args)
     except Exception as exc:
         print(f"pocknix-proton: failed to write FEX config: {exc}", file=sys.stderr)
+    if _is_amazon_launcher(args) and not os.environ.get("POCKNIX_KEEP_OVERLAY"):
+        # Steam's overlay IPC lock deadlocks Amazon Games Launcher's 32-bit .NET UI child process.
+        os.environ["LD_PRELOAD"] = ""
     try:
         apply_audio_latency(settings)
     except Exception as exc:
@@ -1236,6 +1950,10 @@ def main():
         apply_lsfg(settings)
     except Exception as exc:
         print(f"pocknix-proton: failed to apply frame insertion: {exc}", file=sys.stderr)
+    try:
+        apply_turnip(settings, game_id, args=args)
+    except Exception as exc:
+        print(f"pocknix-proton: failed to apply Turnip driver: {exc}", file=sys.stderr)
 
     try:
         run_with_first_launch_guard(real_proton, args)

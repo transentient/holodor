@@ -5,7 +5,7 @@
 pkgname=holodor-device-sm8750
 pkgver=0.2.0
 pkgrel=2
-pkgdesc="pocknix device metapackage: SM8750 family (Retroid Pocket 6, AYN Odin 2 family)"
+pkgdesc="Holodor device metapackage: SM8750 family (AYN Odin 3)"
 arch=('any')
 url="https://github.com/transentient/holodor"
 license=('GPL2')

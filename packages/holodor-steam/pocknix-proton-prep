@@ -48,6 +48,39 @@ GPU_DXVK3="$(
 )"
 
 apply() {
+  # 0) Classic ~/.steam/{root,steam} symlinks: third-party tools (NonSteamLaunchers, Decky plugins)
+  #    expect ~/.steam/root and ~/.steam/steam to resolve to ~/.local/share/Steam even before first
+  #    Steam client bootstrap completes.
+  mkdir -p "${HOME}/.steam" "${STEAM}/compatibilitytools.d"
+  [ -e "${HOME}/.steam/root" ]  || ln -sfn "../.local/share/Steam" "${HOME}/.steam/root"
+  [ -e "${HOME}/.steam/steam" ] || ln -sfn "../.local/share/Steam" "${HOME}/.steam/steam"
+
+  # 0b) SteamLinuxRuntime_4-arm64/run pass-through shim: upstream NonSteamLaunchers-arm64.sh
+  #     invokes "${STEAM}/steamapps/common/SteamLinuxRuntime_4-arm64/run -- $proton_dir/proton run ...".
+  #     Holodor runs ARM64 Proton directly on the host via pocknix-proton-wrapper (no pressure-vessel
+  #     container), so provide a lightweight pass-through `run` script whenever no real SLR4
+  #     _v2-entry-point is installed.
+  local slr4="${STEAM}/steamapps/common/SteamLinuxRuntime_4-arm64"
+  if [ ! -f "${slr4}/_v2-entry-point" ] && [ ! -x "${slr4}/run" ]; then
+    mkdir -p "${slr4}"
+    cat > "${slr4}/run" << 'EOF'
+#!/bin/sh
+# Holodor host pass-through shim for scripts expecting SteamLinuxRuntime_4-arm64/run.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+case "${1:-}" in
+  */proton) exec /usr/lib/pocknix/pocknix-proton-wrapper "$@" ;;
+  *) exec "$@" ;;
+esac
+EOF
+    chmod 755 "${slr4}/run"
+  fi
+
   # 1) Registration + our toolmanifest as REAL files, present from before Steam starts. Written once
   #    (guards keep the --watch loop cheap); Steam only ever reads these, never overwrites them.
   mkdir -p "${TOOLDIR}"
@@ -65,6 +98,43 @@ apply() {
     name="$(basename "${sysd}")"
     [ -e "${STEAM}/compatibilitytools.d/${name}" ] || ln -sfn "${sysd%/}" "${STEAM}/compatibilitytools.d/${name}"
   done
+
+  # 1b') User-downloaded GE-Proton*-aarch64 tools (e.g. via NonSteamLaunchers): strip
+  #      require_tool_appid, install pocknix-proton shim, and swap DXVK-2.7 donor on a6xx boards.
+  local gedir gedxvk geprobe
+  for gedir in "${STEAM}"/compatibilitytools.d/GE-Proton*-aarch64/; do
+    [ -d "${gedir}" ] || continue
+    if grep -q '"require_tool_appid"' "${gedir}/toolmanifest.vdf" 2>/dev/null; then
+      install -Dm644 "${RES}/proton-toolmanifest.vdf" "${gedir}/toolmanifest.vdf"
+    fi
+    cmp -s "${RES}/pocknix-proton" "${gedir}/pocknix-proton" 2>/dev/null \
+      || install -Dm755 "${RES}/pocknix-proton" "${gedir}/pocknix-proton"
+    gedxvk="${gedir}/files/lib/wine/dxvk"
+    if [ "${GPU_DXVK3}" = no ] && [ -d "${DXVK2_DONOR}" ] && [ -d "${gedxvk}" ]; then
+      geprobe="$(cd "${DXVK2_DONOR}" && find . -type f -name '*.dll' | sort | head -1)"
+      if [ -n "${geprobe}" ] && ! cmp -s "${DXVK2_DONOR}/${geprobe}" "${gedxvk}/${geprobe}"; then
+        rm -rf "${gedxvk}.pocknix-tmp"
+        cp -a "${DXVK2_DONOR}" "${gedxvk}.pocknix-tmp" \
+          && rm -rf "${gedxvk}" \
+          && mv "${gedxvk}.pocknix-tmp" "${gedxvk}"
+      fi
+    fi
+  done
+
+  # 1c) Steamworks Shared (appid 228980) redistributable scripts: Steam's iscriptevaluator.exe
+  #     runs _CommonRedist/{vcredist,DotNet}/*/*.cmd on a game's first launch. Under Wine/FEX,
+  #     each VC_redist Burn installer takes several minutes or stalls in BurnPipe and overwrites
+  #     Proton's builtin ucrtbase.dll with native Windows DLLs without overrides. Proton 11's
+  #     template prefix already ships working builtin ucrtbase/vcruntime140/msvcp140, and Valve
+  #     already ships DotNet/4.6/noop.cmd (@ECHO OFF / EXIT /B 0). Stub any non-noop .cmd scripts
+  #     to EXIT /B 0 so first-launch Install=1 completes in <2 seconds.
+  local redist="${STEAM}/steamapps/common/Steamworks Shared/_CommonRedist" cmdf
+  if [ -d "${redist}" ]; then
+    for cmdf in "${redist}"/vcredist/*/*.cmd "${redist}"/DotNet/*/*.cmd; do
+      [ -f "${cmdf}" ] || continue
+      grep -qi 'start /w' "${cmdf}" 2>/dev/null && printf '@ECHO OFF\r\nEXIT /B 0\r\n' > "${cmdf}"
+    done
+  fi
 
   [ -d "${PROTON_DIR}" ] || return 0
 

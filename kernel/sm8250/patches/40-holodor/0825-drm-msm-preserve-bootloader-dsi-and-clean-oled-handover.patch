@@ -1,0 +1,1870 @@
+diff -ruN a/drivers/gpu/drm/bridge/panel.c b/drivers/gpu/drm/bridge/panel.c
+--- a/drivers/gpu/drm/bridge/panel.c	2026-06-27 19:08:18.000000000 +0900
++++ b/drivers/gpu/drm/bridge/panel.c	2026-11-20 15:18:03.709405747 +0900
+@@ -233,6 +233,24 @@
+ }
+ EXPORT_SYMBOL(drm_bridge_is_panel);
+ 
++bool drm_panel_bridge_unblank_pending(const struct drm_bridge *bridge)
++{
++	if (!bridge || !drm_bridge_is_panel(bridge))
++		return false;
++
++	return drm_panel_unblank_pending(drm_bridge_to_panel_bridge((struct drm_bridge *)bridge)->panel);
++}
++EXPORT_SYMBOL(drm_panel_bridge_unblank_pending);
++
++int drm_panel_bridge_unblank(struct drm_bridge *bridge)
++{
++	if (!bridge || !drm_bridge_is_panel(bridge))
++		return 0;
++
++	return drm_panel_unblank(drm_bridge_to_panel_bridge(bridge)->panel);
++}
++EXPORT_SYMBOL(drm_panel_bridge_unblank);
++
+ /**
+  * drm_panel_bridge_add - Creates a &drm_bridge and &drm_connector that
+  * just calls the appropriate functions from &drm_panel.
+diff -ruN a/drivers/gpu/drm/drm_file.c b/drivers/gpu/drm/drm_file.c
+--- a/drivers/gpu/drm/drm_file.c	2026-11-25 07:54:47.351943117 +0900
++++ b/drivers/gpu/drm/drm_file.c	2026-11-25 07:55:32.062590195 +0900
+@@ -234,6 +234,8 @@
+ {
+ 	struct drm_device *dev;
+ 
++	bool restored_last_master = false;
++
+ 	if (!file)
+ 		return;
+ 
+@@ -249,6 +251,21 @@
+ 
+ 	drm_events_release(file);
+ 
++	/*
++	 * When the last DRM client (e.g. plymouth --retain-splash) closes the
++	 * device while still holding master, hand scanout directly to the
++	 * in-kernel fbdev client BEFORE drm_fb_release() destroys its active
++	 * framebuffer so CRTCs flip atomically from splash FB -> fbdev FB
++	 * without an intermediate plane->fb=NULL black blink frame.
++	 */
++	if (drm_core_check_feature(dev, DRIVER_MODESET) &&
++	    drm_is_primary_client(file) && file->is_master &&
++	    atomic_read(&dev->open_count) == 1) {
++		drm_master_release(file);
++		drm_client_dev_restore(dev, false);
++		restored_last_master = true;
++	}
++
+ 	if (drm_core_check_feature(dev, DRIVER_MODESET)) {
+ 		drm_fb_release(file);
+ 		drm_property_destroy_user_blobs(dev, file);
+@@ -260,7 +277,7 @@
+ 	if (drm_core_check_feature(dev, DRIVER_GEM))
+ 		drm_gem_release(dev, file);
+ 
+-	if (drm_is_primary_client(file))
++	if (!restored_last_master && drm_is_primary_client(file))
+ 		drm_master_release(file);
+ 
+ 	if (dev->driver->postclose)
+diff -ruN a/drivers/gpu/drm/drm_panel.c b/drivers/gpu/drm/drm_panel.c
+--- a/drivers/gpu/drm/drm_panel.c	2026-06-27 19:08:18.000000000 +0900
++++ b/drivers/gpu/drm/drm_panel.c	2026-11-20 15:17:59.387340544 +0900
+@@ -196,6 +196,7 @@
+ 		if (ret < 0)
+ 			goto exit;
+ 	}
++	panel->unblank_pending = false;
+ 	panel->prepared = false;
+ 
+ exit:
+@@ -234,6 +235,7 @@
+ 			goto exit;
+ 	}
+ 	panel->enabled = true;
++	panel->unblank_pending = panel->funcs && panel->funcs->unblank;
+ 
+ 	ret = backlight_enable(panel->backlight);
+ 	if (ret < 0)
+@@ -255,6 +257,33 @@
+ }
+ EXPORT_SYMBOL(drm_panel_enable);
+ 
++bool drm_panel_unblank_pending(const struct drm_panel *panel)
++{
++	return panel && READ_ONCE(panel->enabled) &&
++	       READ_ONCE(panel->unblank_pending);
++}
++EXPORT_SYMBOL(drm_panel_unblank_pending);
++
++int drm_panel_unblank(struct drm_panel *panel)
++{
++	int ret = 0;
++
++	if (!panel)
++		return 0;
++
++	mutex_lock(&panel->follower_lock);
++	if (panel->enabled && panel->unblank_pending &&
++	    panel->funcs && panel->funcs->unblank) {
++		ret = panel->funcs->unblank(panel);
++		if (ret == 0)
++			WRITE_ONCE(panel->unblank_pending, false);
++	}
++	mutex_unlock(&panel->follower_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL(drm_panel_unblank);
++
+ /**
+  * drm_panel_disable - disable a panel
+  * @panel: DRM panel
+@@ -286,6 +315,7 @@
+ 	}
+ 
+ 	mutex_lock(&panel->follower_lock);
++	WRITE_ONCE(panel->unblank_pending, false);
+ 
+ 	list_for_each_entry(follower, &panel->followers, list) {
+ 		if (!follower->funcs->panel_disabling)
+diff -ruN a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c	2026-11-24 14:49:49.844527715 +0900
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c	2026-11-24 14:50:48.244438647 +0900
+@@ -1436,7 +1436,8 @@
+ 	else
+ 		topology.num_lm = 1;
+ 
+-	if (crtc_state->ctm || crtc_state->gamma_lut)
++	if (crtc_state->ctm || crtc_state->gamma_lut ||
++	    (crtc->index == 0 && dpu_kms->catalog->dspp_count >= topology.num_lm))
+ 		topology.num_dspp = topology.num_lm;
+ 
+ 	return topology;
+@@ -1521,11 +1522,25 @@
+ {
+ 	struct drm_encoder *drm_enc;
+ 	struct drm_crtc *crtc = new_crtc_state->crtc;
++	struct dpu_crtc_state *old_cstate = to_dpu_crtc_state(old_crtc_state);
+ 	bool clone_mode_enabled = drm_crtc_in_clone_mode(old_crtc_state);
+ 	bool clone_mode_requested = drm_crtc_in_clone_mode(new_crtc_state);
++	bool has_dspp = old_cstate->num_mixers && old_cstate->mixers[0].hw_dspp;
+ 
+ 	DRM_DEBUG_ATOMIC("%d\n", crtc->base.id);
+ 
++	/*
++	 * Only trigger a modeset for CTM toggling when this CRTC does not
++	 * already have a DSPP block reserved (primary CRTC 0 pre-reserves
++	 * DSPP so Steam/Gamescope CTM updates apply atomically without
++	 * power-cycling the OLED panel).
++	 */
++	if (((old_crtc_state->ctm && !new_crtc_state->ctm) ||
++	     (!old_crtc_state->ctm && new_crtc_state->ctm)) && !has_dspp) {
++		new_crtc_state->mode_changed = true;
++		new_crtc_state->state->allow_modeset = true;
++	}
++
+ 	/* there might be cases where encoder needs a modeset too */
+ 	drm_for_each_encoder_mask(drm_enc, crtc->dev, new_crtc_state->encoder_mask) {
+ 		if (dpu_encoder_needs_modeset(drm_enc, new_crtc_state->state))
+diff -ruN a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c	2026-11-23 00:39:38.380593225 +0900
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c	2026-11-24 14:50:43.837369946 +0900
+@@ -212,6 +212,7 @@
+ 	}
+ 
+ 	atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
++	atomic_set(&phys_enc->pending_ctlstart_cnt, 0);
+ 
+ 	/* request a ctl reset before the next kickoff */
+ 	phys_enc->enable_state = DPU_ENC_ERR_NEEDS_HW_RESET;
+@@ -456,6 +457,9 @@
+ 	return false;
+ }
+ 
++static void _dpu_encoder_phys_cmd_connect_te(
++		struct dpu_encoder_phys *phys_enc, bool enable);
++
+ static void dpu_encoder_phys_cmd_enable_helper(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -472,6 +476,13 @@
+ 	dpu_encoder_helper_split_config(phys_enc, phys_enc->hw_intf->idx);
+ 
+ 	_dpu_encoder_phys_cmd_pingpong_config(phys_enc);
++	/*
++	 * Reconnect external TE immediately on enable and IDLE_PC resume so
++	 * the first frame after modeset or a >58 ms idle interval (e.g.,
++	 * 10 fps Plymouth animations or static UI) waits for the panel's
++	 * VBLANK TE pulse instead of colliding with active DSC scanout.
++	 */
++	_dpu_encoder_phys_cmd_connect_te(phys_enc, true);
+ 
+ 	ctl = phys_enc->hw_ctl;
+ 	ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+@@ -663,6 +674,7 @@
+ 			&wait_info);
+ 	if (ret == -ETIMEDOUT) {
+ 		DPU_ERROR_CMDENC(cmd_enc, "ctl start interrupt wait failed\n");
++		atomic_set(&phys_enc->pending_ctlstart_cnt, 0);
+ 		ret = -EINVAL;
+ 	} else if (!ret)
+ 		ret = 0;
+diff -ruN a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-11-20 15:16:25.499923466 +0900
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-11-24 19:18:36.516648372 +0900
+@@ -10,10 +10,13 @@
+ #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
+ 
+ #include <linux/debugfs.h>
++#include <linux/delay.h>
+ #include <linux/dma-buf.h>
+ #include <linux/of_irq.h>
+ #include <linux/pm_opp.h>
+ 
++#include <drm/drm_atomic.h>
++#include <drm/drm_bridge.h>
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_file.h>
+ #include <drm/drm_framebuffer.h>
+@@ -31,6 +34,10 @@
+ #include "dpu_crtc.h"
+ #include "dpu_encoder.h"
+ #include "dpu_formats.h"
++#include "dpu_hw_ctl.h"
++#include "dpu_hw_intf.h"
++#include "dpu_hw_lm.h"
++#include "dpu_hw_pingpong.h"
+ #include "dpu_hw_vbif.h"
+ #include "dpu_kms.h"
+ #include "dpu_plane.h"
+@@ -55,6 +62,242 @@
+ bool dpu_use_virtual_planes = true;
+ module_param(dpu_use_virtual_planes, bool, 0);
+ 
++static void dpu_kms_quiesce_bootloader_scanout(struct dpu_kms *dpu_kms)
++{
++	DECLARE_BITMAP(zero_pipes, SSPP_MAX);
++	struct dpu_mdss_color zero_color = { 0 };
++	struct dpu_hw_intf *active_intf = NULL;
++	u32 start_frame = 0;
++	int i, j;
++
++	bitmap_zero(zero_pipes, SSPP_MAX);
++
++	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
++		struct dpu_hw_intf *intf = dpu_kms->rm.hw_intf[i];
++		struct dpu_hw_intf_status status = { 0 };
++
++		if (!intf)
++			continue;
++		if (intf->ops.get_status) {
++			intf->ops.get_status(intf, &status);
++			if (status.is_en && !active_intf) {
++				active_intf = intf;
++				start_frame = status.frame_count;
++			}
++		}
++	}
++
++	if (!active_intf) {
++		for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
++			struct dpu_hw_intf *intf = dpu_kms->rm.hw_intf[i];
++
++			if (!intf)
++				continue;
++			if (intf->ops.disable_autorefresh)
++				intf->ops.disable_autorefresh(intf, 0, 0x7fff);
++			if (intf->ops.connect_external_te)
++				intf->ops.connect_external_te(intf, false);
++		}
++
++		for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.pingpong_blks); i++) {
++			struct dpu_hw_blk *blk = dpu_kms->rm.pingpong_blks[i];
++			struct dpu_hw_pingpong *pp;
++
++			if (!blk)
++				continue;
++			pp = to_dpu_hw_pingpong(blk);
++			if (!pp)
++				continue;
++			if (pp->ops.disable_autorefresh)
++				pp->ops.disable_autorefresh(pp, 0, 0x7fff);
++			if (pp->ops.connect_external_te)
++				pp->ops.connect_external_te(pp, false);
++		}
++
++		for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.ctl_blks); i++) {
++			struct dpu_hw_blk *blk = dpu_kms->rm.ctl_blks[i];
++			struct dpu_hw_ctl *ctl;
++
++			if (!blk)
++				continue;
++			ctl = to_dpu_hw_ctl(blk);
++			if (!ctl)
++				continue;
++			if (ctl->ops.is_started) {
++				for (j = 0; j < 40 && ctl->ops.is_started(ctl); j++)
++					usleep_range(500, 700);
++			}
++			if (ctl->ops.clear_pending_flush)
++				ctl->ops.clear_pending_flush(ctl);
++		}
++
++		/*
++		 * Wait one full 60 Hz frame period BEFORE disabling TearCheck so
++		 * any already-kicked-off Command-Mode transfer completes cleanly
++		 * into panel GRAM and SSPP DMA goes idle before _dpu_kms_mmu_init().
++		 */
++		msleep(20);
++
++		for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
++			struct dpu_hw_intf *intf = dpu_kms->rm.hw_intf[i];
++
++			if (intf && intf->ops.disable_tearcheck)
++				intf->ops.disable_tearcheck(intf);
++		}
++
++		for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.pingpong_blks); i++) {
++			struct dpu_hw_blk *blk = dpu_kms->rm.pingpong_blks[i];
++			struct dpu_hw_pingpong *pp;
++
++			if (!blk)
++				continue;
++			pp = to_dpu_hw_pingpong(blk);
++			if (pp && pp->ops.disable_tearcheck)
++				pp->ops.disable_tearcheck(pp);
++		}
++
++		for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.ctl_blks); i++) {
++			struct dpu_hw_blk *blk = dpu_kms->rm.ctl_blks[i];
++			struct dpu_hw_ctl *ctl;
++
++			if (!blk)
++				continue;
++			ctl = to_dpu_hw_ctl(blk);
++			if (!ctl)
++				continue;
++			if (ctl->ops.set_active_fetch_pipes)
++				ctl->ops.set_active_fetch_pipes(ctl, zero_pipes);
++			if (ctl->ops.set_active_pipes)
++				ctl->ops.set_active_pipes(ctl, zero_pipes);
++			if (ctl->ops.trigger_flush)
++				ctl->ops.trigger_flush(ctl);
++		}
++		return;
++	}
++
++	/*
++	 * Video-Mode bootloader scanout is active: detach all SSPP DMA pipes
++	 * and switch Layer Mixers to pure (0,0,0) border-black BEFORE
++	 * _dpu_kms_mmu_init() replaces the 1:1 SMMU identity domain. Wait two
++	 * VSYNC frames so every OLED column is actively driven to V_black, then
++	 * stop INTF timing cleanly in VBLANK.
++	 */
++	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.mixer_blks); i++) {
++		struct dpu_hw_blk *blk = dpu_kms->rm.mixer_blks[i];
++		struct dpu_hw_mixer *lm;
++
++		if (!blk)
++			continue;
++		lm = to_dpu_hw_mixer(blk);
++		if (!lm)
++			continue;
++		if (lm->ops.setup_border_color)
++			lm->ops.setup_border_color(lm, &zero_color, 1);
++		if (lm->ops.clear_all_blendstages)
++			lm->ops.clear_all_blendstages(lm);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.ctl_blks); i++) {
++		struct dpu_hw_blk *blk = dpu_kms->rm.ctl_blks[i];
++		struct dpu_hw_ctl *ctl;
++
++		if (!blk)
++			continue;
++		ctl = to_dpu_hw_ctl(blk);
++		if (!ctl)
++			continue;
++
++		if (ctl->ops.clear_pending_flush)
++			ctl->ops.clear_pending_flush(ctl);
++		if (ctl->ops.clear_all_blendstages)
++			ctl->ops.clear_all_blendstages(ctl);
++		if (ctl->ops.set_active_lms)
++			ctl->ops.set_active_lms(ctl, NULL);
++		if (ctl->ops.set_active_fetch_pipes)
++			ctl->ops.set_active_fetch_pipes(ctl, zero_pipes);
++		if (ctl->ops.set_active_pipes)
++			ctl->ops.set_active_pipes(ctl, zero_pipes);
++
++		for (j = 0; j < dpu_kms->catalog->mixer_count; j++) {
++			enum dpu_lm lm = dpu_kms->catalog->mixer[j].id;
++
++			if (ctl->ops.setup_blendstage)
++				ctl->ops.setup_blendstage(ctl, lm, NULL);
++			if (ctl->ops.update_pending_flush_mixer)
++				ctl->ops.update_pending_flush_mixer(ctl, lm);
++		}
++
++		for (j = 0; j < dpu_kms->catalog->sspp_count; j++) {
++			enum dpu_sspp sspp = dpu_kms->catalog->sspp[j].id;
++
++			if (ctl->ops.update_pending_flush_sspp)
++				ctl->ops.update_pending_flush_sspp(ctl, sspp);
++		}
++
++		if (ctl->ops.trigger_flush)
++			ctl->ops.trigger_flush(ctl);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
++		struct dpu_hw_intf *intf = dpu_kms->rm.hw_intf[i];
++
++		if (!intf)
++			continue;
++		if (intf->ops.disable_autorefresh)
++			intf->ops.disable_autorefresh(intf, 0, 0x7fff);
++		if (intf->ops.connect_external_te)
++			intf->ops.connect_external_te(intf, false);
++		if (intf->ops.disable_tearcheck)
++			intf->ops.disable_tearcheck(intf);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.pingpong_blks); i++) {
++		struct dpu_hw_blk *blk = dpu_kms->rm.pingpong_blks[i];
++		struct dpu_hw_pingpong *pp;
++
++		if (!blk)
++			continue;
++		pp = to_dpu_hw_pingpong(blk);
++		if (!pp)
++			continue;
++		if (pp->ops.disable_autorefresh)
++			pp->ops.disable_autorefresh(pp, 0, 0x7fff);
++		if (pp->ops.connect_external_te)
++			pp->ops.connect_external_te(pp, false);
++		if (pp->ops.disable_tearcheck)
++			pp->ops.disable_tearcheck(pp);
++	}
++
++	for (i = 0; i < 90; i++) {
++		struct dpu_hw_intf_status cur = { 0 };
++
++		active_intf->ops.get_status(active_intf, &cur);
++		if (!cur.is_en || (u32)(cur.frame_count - start_frame) >= 2)
++			break;
++		usleep_range(500, 700);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
++		struct dpu_hw_intf *intf = dpu_kms->rm.hw_intf[i];
++		struct dpu_hw_intf_status cur = { 0 };
++
++		if (!intf || !intf->ops.get_status)
++			continue;
++		intf->ops.get_status(intf, &cur);
++		if (!cur.is_en || !intf->ops.enable_timing)
++			continue;
++		intf->ops.enable_timing(intf, 0);
++		for (j = 0; j < 45; j++) {
++			intf->ops.get_status(intf, &cur);
++			if (!cur.is_en)
++				break;
++			usleep_range(500, 700);
++		}
++	}
++
++	usleep_range(2000, 3000);
++}
++
+ static int dpu_kms_hw_init(struct msm_kms *kms);
+ static void _dpu_kms_mmu_destroy(struct dpu_kms *dpu_kms);
+ 
+@@ -539,6 +765,64 @@
+ 		dpu_kms_wait_for_commit_done(kms, crtc);
+ }
+ 
++static void dpu_kms_post_flush(struct msm_kms *kms, unsigned crtc_mask)
++{
++	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
++	struct drm_crtc *crtc;
++
++	for_each_crtc_mask(dpu_kms->dev, crtc, crtc_mask) {
++		struct drm_encoder *encoder;
++
++		if (!crtc->state || !crtc->state->enable ||
++		    !drm_atomic_crtc_effectively_active(crtc->state))
++			continue;
++
++		drm_for_each_encoder_mask(encoder, crtc->dev,
++					  crtc->state->encoder_mask) {
++			bool needs_unblank = false;
++
++			drm_for_each_bridge_in_chain_scoped(encoder, bridge) {
++				if (drm_panel_bridge_unblank_pending(bridge)) {
++					needs_unblank = true;
++					break;
++				}
++			}
++			if (!needs_unblank)
++				continue;
++
++			int tx_ret = 0;
++
++			if (dpu_encoder_get_intf_mode(encoder) == INTF_MODE_CMD) {
++				tx_ret = dpu_encoder_wait_for_tx_complete(encoder);
++				if (!tx_ret) {
++					/*
++					 * Kick off a second TE-synchronized frame of the same
++					 * buffer while DBV is still 0x0000 and wait for
++					 * PP_DONE #2 + 35 ms so Visionox SRAM is guaranteed
++					 * clean before unblanking OLED emission.
++					 */
++					dpu_crtc_commit_kickoff(crtc);
++					tx_ret = dpu_encoder_wait_for_commit_done(encoder);
++					if (!tx_ret || tx_ret == -EWOULDBLOCK)
++						tx_ret = dpu_encoder_wait_for_tx_complete(encoder);
++				}
++				if (!tx_ret || tx_ret == -EWOULDBLOCK)
++					msleep(35);
++			} else if (dpu_encoder_get_intf_mode(encoder) == INTF_MODE_VIDEO) {
++				drm_crtc_wait_one_vblank(crtc);
++			}
++
++			if (tx_ret && tx_ret != -EWOULDBLOCK)
++				continue;
++
++			drm_for_each_bridge_in_chain_scoped(encoder, bridge) {
++				if (drm_panel_bridge_unblank_pending(bridge))
++					drm_panel_bridge_unblank(bridge);
++			}
++		}
++	}
++}
++
+ static const char *dpu_vsync_sources[] = {
+ 	[DPU_VSYNC_SOURCE_GPIO_0] = "mdp_vsync_p",
+ 	[DPU_VSYNC_SOURCE_GPIO_1] = "mdp_vsync_s",
+@@ -1078,6 +1362,7 @@
+ 	.flush_commit    = dpu_kms_flush_commit,
+ 	.wait_flush      = dpu_kms_wait_flush,
+ 	.complete_commit = dpu_kms_complete_commit,
++	.post_flush      = dpu_kms_post_flush,
+ 	.enable_vblank   = dpu_kms_enable_vblank,
+ 	.disable_vblank  = dpu_kms_disable_vblank,
+ 	.destroy         = dpu_kms_destroy,
+@@ -1175,15 +1460,10 @@
+ 	}
+ 
+ 	/*
+-	 * Now we need to read the HW catalog and initialize resources such as
+-	 * clocks, regulators, GDSC/MMAGIC, ioremap the register ranges etc
++	 * Quiesce bootloader scanout BEFORE _dpu_kms_mmu_init() switches MDSS
++	 * away from its boot 1:1 SMMU identity domain, preventing in-flight
++	 * splash_region SSPP DMA faults and scanline FIFO underruns.
+ 	 */
+-	rc = _dpu_kms_mmu_init(dpu_kms);
+-	if (rc) {
+-		DPU_ERROR("dpu_kms_mmu_init failed: %d\n", rc);
+-		goto err_pm_put;
+-	}
+-
+ 	dpu_kms->mdss = qcom_ubwc_config_get_data();
+ 	if (IS_ERR(dpu_kms->mdss)) {
+ 		rc = PTR_ERR(dpu_kms->mdss);
+@@ -1203,6 +1483,14 @@
+ 		goto err_pm_put;
+ 	}
+ 
++	dpu_kms_quiesce_bootloader_scanout(dpu_kms);
++
++	rc = _dpu_kms_mmu_init(dpu_kms);
++	if (rc) {
++		DPU_ERROR("dpu_kms_mmu_init failed: %d\n", rc);
++		goto err_pm_put;
++	}
++
+ 	dpu_kms->hw_mdp = dpu_hw_mdptop_init(dev,
+ 					     dpu_kms->catalog->mdp,
+ 					     dpu_kms->mmio,
+@@ -1280,11 +1568,13 @@
+ 	dpu_vbif_init_memtypes(dpu_kms);
+ 
+ 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
++	msm_mdss_finish_boot_handover(dpu_kms->pdev->dev.parent);
+ 
+ 	return 0;
+ 
+ err_pm_put:
+ 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
++	msm_mdss_finish_boot_handover(dpu_kms->pdev->dev.parent);
+ error:
+ 	_dpu_kms_hw_destroy(dpu_kms);
+ 
+diff -ruN a/drivers/gpu/drm/msm/dsi/dsi.c b/drivers/gpu/drm/msm/dsi/dsi.c
+--- a/drivers/gpu/drm/msm/dsi/dsi.c	2026-11-24 15:55:40.195468223 +0900
++++ b/drivers/gpu/drm/msm/dsi/dsi.c	2026-11-24 15:56:13.379232145 +0900
+@@ -259,6 +259,13 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * Quiesce any bootloader-active OLED panel in LPM right here while
++	 * MDSS_GDSC and OpenABL's 7nm DSI PHY are still live in LP11, before
++	 * dpu_kms_hw_init() calls pm_runtime_put_sync() and collapses GDSC.
++	 */
++	msm_dsi_host_quiesce_bootloader_panel(msm_dsi->host);
++
+ 	return 0;
+ }
+ 
+diff -ruN a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
+--- a/drivers/gpu/drm/msm/dsi/dsi.h	2026-11-24 15:40:45.550758499 +0900
++++ b/drivers/gpu/drm/msm/dsi/dsi.h	2026-11-24 15:41:21.794317609 +0900
+@@ -76,6 +76,7 @@
+ 			struct msm_dsi_phy_shared_timings *phy_shared_timings,
+ 			bool is_bonded_dsi, struct msm_dsi_phy *phy);
+ int msm_dsi_host_power_off(struct mipi_dsi_host *host);
++void msm_dsi_host_quiesce_bootloader_panel(struct mipi_dsi_host *host);
+ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
+ 				  const struct drm_display_mode *mode);
+ enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
+@@ -150,6 +151,7 @@
+ int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy);
+ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable);
++bool msm_dsi_phy_is_bootloader_on(struct msm_dsi_phy *phy);
+ 
+ #endif /* __DSI_CONNECTOR_H__ */
+ 
+diff -ruN a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-11-24 15:40:45.520758036 +0900
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-11-25 07:55:34.359623379 +0900
+@@ -2524,6 +2524,209 @@
+ 			SFPB_GPREG_MASTER_PORT_EN(en));
+ }
+ 
++static int dsi_boot_lpm_tx(struct msm_dsi_host *msm_host,
++			   const struct mipi_dsi_msg *msg)
++{
++	int len;
++
++	len = dsi_cmd_dma_add(msm_host, msg);
++	if (len < 0)
++		return len;
++
++	return dsi_cmd_dma_tx(msm_host, len);
++}
++
++void msm_dsi_host_quiesce_bootloader_panel(struct mipi_dsi_host *host)
++{
++	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
++	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
++	static const u8 wrctrld[] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 };
++	static const u8 dbv_zero[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x00, 0x00 };
++	static const u8 disp_off[] = { MIPI_DCS_SET_DISPLAY_OFF };
++	static const u8 sleep_in[] = { MIPI_DCS_ENTER_SLEEP_MODE };
++	struct mipi_dsi_msg msg = {
++		.channel = msm_host->channel,
++	};
++	u32 orig_ctrl, orig_lane_ctrl, orig_dma_ctrl, ctrl, trig;
++	bool hs_clks_on = false;
++	int hs_ret = -ENODEV;
++	int lpm_ret = -ENODEV;
++	int ret;
++
++	if (!msm_host || !msm_host->tx_size)
++		return;
++
++	mutex_lock(&msm_host->dev_mutex);
++	if (msm_host->power_on) {
++		mutex_unlock(&msm_host->dev_mutex);
++		return;
++	}
++
++	msm_dsi_sfpb_config(msm_host, true);
++	ret = regulator_bulk_enable(cfg_hnd->cfg->num_regulators,
++				    msm_host->supplies);
++	if (ret) {
++		msm_dsi_sfpb_config(msm_host, false);
++		mutex_unlock(&msm_host->dev_mutex);
++		return;
++	}
++
++	pm_runtime_get_sync(&msm_host->pdev->dev);
++	ret = clk_prepare_enable(msm_host->esc_clk);
++	if (ret)
++		goto out_put;
++
++	orig_ctrl = dsi_read(msm_host, REG_DSI_CTRL);
++	orig_lane_ctrl = dsi_read(msm_host, REG_DSI_LANE_CTRL);
++	orig_dma_ctrl = dsi_read(msm_host, REG_DSI_CMD_DMA_CTRL);
++	if (!(orig_ctrl & DSI_CTRL_ENABLE)) {
++		dev_info(&msm_host->pdev->dev,
++			 "bootloader DSI not active (orig_ctrl=0x%x clk_ctrl=0x%x)\n",
++			 orig_ctrl, dsi_read(msm_host, REG_DSI_CLK_CTRL));
++		goto out_esc;
++	}
++
++	/*
++	 * With MDSS_CORE_BCR deferred, OpenABL's 7nm DSI PHY and PLL are still
++	 * locked and running. Enable byte/byte_intf clocks and force the HS
++	 * clock lane active (DSI_LANE_CTRL_CLKLN_HS_FORCE_REQUEST) so non-
++	 * continuous-clock AMOLED DDICs reliably clock in HS DBV=0 /
++	 * DISPLAY_OFF / SLEEP_IN, then follow up with an idempotent LPM pass.
++	 */
++	if (msm_host->byte_clk && !clk_prepare_enable(msm_host->byte_clk)) {
++		if (!msm_host->byte_intf_clk ||
++		    !clk_prepare_enable(msm_host->byte_intf_clk)) {
++			hs_clks_on = true;
++		} else {
++			clk_disable_unprepare(msm_host->byte_clk);
++		}
++	}
++
++	dsi_write(msm_host, REG_DSI_INTR_CTRL,
++		  dsi_read(msm_host, REG_DSI_INTR_CTRL));
++	dsi_write(msm_host, REG_DSI_INTR_CTRL, 0);
++	enable_irq(msm_host->irq);
++
++	dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
++	trig = DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW) |
++	       DSI_TRIG_CTRL_STREAM(msm_host->channel);
++	dsi_write(msm_host, REG_DSI_TRIG_CTRL, trig);
++
++	ctrl = (orig_ctrl & ~DSI_CTRL_VID_MODE_EN) |
++	       DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE;
++	dsi_write(msm_host, REG_DSI_CTRL, ctrl);
++
++	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 1);
++
++	/* Pass 1: HS mode with forced HS clock lane when bootloader PLL is live. */
++	if (hs_clks_on) {
++		dsi_write(msm_host, REG_DSI_LANE_CTRL,
++			  orig_lane_ctrl | DSI_LANE_CTRL_HS_REQ_SEL_PHY |
++			  DSI_LANE_CTRL_CLKLN_HS_FORCE_REQUEST);
++		usleep_range(1000, 1500);
++
++		dsi_write(msm_host, REG_DSI_CMD_DMA_CTRL,
++			  DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER);
++		msg.flags = 0;
++
++		msg.type = MIPI_DSI_DCS_SHORT_WRITE_PARAM;
++		msg.tx_buf = wrctrld;
++		msg.tx_len = sizeof(wrctrld);
++		hs_ret = dsi_boot_lpm_tx(msm_host, &msg);
++
++		if (hs_ret >= 0) {
++			msg.type = MIPI_DSI_DCS_LONG_WRITE;
++			msg.tx_buf = dbv_zero;
++			msg.tx_len = sizeof(dbv_zero);
++			hs_ret = dsi_boot_lpm_tx(msm_host, &msg);
++		}
++		if (hs_ret >= 0)
++			msleep(50);
++
++		if (hs_ret >= 0) {
++			msg.type = MIPI_DSI_DCS_SHORT_WRITE;
++			msg.tx_buf = disp_off;
++			msg.tx_len = sizeof(disp_off);
++			hs_ret = dsi_boot_lpm_tx(msm_host, &msg);
++		}
++		if (hs_ret >= 0)
++			msleep(50);
++
++		if (hs_ret >= 0) {
++			msg.type = MIPI_DSI_DCS_SHORT_WRITE;
++			msg.tx_buf = sleep_in;
++			msg.tx_len = sizeof(sleep_in);
++			hs_ret = dsi_boot_lpm_tx(msm_host, &msg);
++		}
++		if (hs_ret >= 0)
++			msleep(120);
++
++		dsi_write(msm_host, REG_DSI_LANE_CTRL,
++			  orig_lane_ctrl & ~DSI_LANE_CTRL_CLKLN_HS_FORCE_REQUEST);
++		usleep_range(2000, 3000);
++	}
++
++	/* Pass 2: Always send idempotent LPM shutdown DCS as belt-and-suspenders. */
++	dsi_write(msm_host, REG_DSI_CMD_DMA_CTRL,
++		  DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER |
++		  DSI_CMD_DMA_CTRL_LOW_POWER);
++	msg.flags = MIPI_DSI_MSG_USE_LPM;
++
++	msg.type = MIPI_DSI_DCS_SHORT_WRITE_PARAM;
++	msg.tx_buf = wrctrld;
++	msg.tx_len = sizeof(wrctrld);
++	lpm_ret = dsi_boot_lpm_tx(msm_host, &msg);
++
++	if (lpm_ret >= 0) {
++		msg.type = MIPI_DSI_DCS_LONG_WRITE;
++		msg.tx_buf = dbv_zero;
++		msg.tx_len = sizeof(dbv_zero);
++		lpm_ret = dsi_boot_lpm_tx(msm_host, &msg);
++	}
++	if (lpm_ret >= 0)
++		msleep(35);
++
++	if (lpm_ret >= 0) {
++		msg.type = MIPI_DSI_DCS_SHORT_WRITE;
++		msg.tx_buf = disp_off;
++		msg.tx_len = sizeof(disp_off);
++		lpm_ret = dsi_boot_lpm_tx(msm_host, &msg);
++	}
++	if (lpm_ret >= 0)
++		msleep(50);
++
++	if (lpm_ret >= 0) {
++		msg.type = MIPI_DSI_DCS_SHORT_WRITE;
++		msg.tx_buf = sleep_in;
++		msg.tx_len = sizeof(sleep_in);
++		lpm_ret = dsi_boot_lpm_tx(msm_host, &msg);
++	}
++	if (lpm_ret >= 0)
++		msleep(120);
++
++	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 0);
++	dsi_write(msm_host, REG_DSI_CTRL, orig_ctrl & ~DSI_CTRL_ENABLE);
++
++	dev_info(&msm_host->pdev->dev,
++		 "quiesced bootloader panel before GDSC/PHY reset (orig_ctrl=0x%x lane=0x%x dma=0x%x hs_ret=%d lpm_ret=%d)\n",
++		 orig_ctrl, orig_lane_ctrl, orig_dma_ctrl, hs_ret, lpm_ret);
++
++	disable_irq(msm_host->irq);
++	if (hs_clks_on) {
++		if (msm_host->byte_intf_clk)
++			clk_disable_unprepare(msm_host->byte_intf_clk);
++		clk_disable_unprepare(msm_host->byte_clk);
++	}
++out_esc:
++	clk_disable_unprepare(msm_host->esc_clk);
++out_put:
++	pm_runtime_put_sync(&msm_host->pdev->dev);
++	regulator_bulk_disable(cfg_hnd->cfg->num_regulators,
++			       msm_host->supplies);
++	msm_dsi_sfpb_config(msm_host, false);
++	mutex_unlock(&msm_host->dev_mutex);
++}
++
+ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
+ 			struct msm_dsi_phy_shared_timings *phy_shared_timings,
+ 			bool is_bonded_dsi, struct msm_dsi_phy *phy)
+diff -ruN a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c	2026-11-20 15:16:25.501923496 +0900
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c	2026-11-24 15:41:28.523421417 +0900
+@@ -96,6 +96,8 @@
+ 	 */
+ 	spinlock_t pll_enable_lock;
+ 	int pll_enable_cnt;
++	bool bootloader_on;
++	bool phy_enabled;
+ 
+ 	struct pll_7nm_cached_state cached_state;
+ 
+@@ -112,6 +114,7 @@
+ 
+ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll);
+ static void dsi_pll_disable_pll_bias(struct dsi_pll_7nm *pll);
++static int dsi_phy_hw_v4_0_is_pll_on(struct msm_dsi_phy *phy);
+ 
+ static void dsi_pll_setup_config(struct dsi_pll_config *config)
+ {
+@@ -493,6 +496,9 @@
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+ 	int rc;
+ 
++	if (pll_7nm->bootloader_on || !pll_7nm->phy_enabled)
++		return 0;
++
+ 	dsi_pll_enable_pll_bias(pll_7nm);
+ 	if (pll_7nm->slave)
+ 		dsi_pll_enable_pll_bias(pll_7nm->slave);
+@@ -532,7 +538,13 @@
+ 	if (pll_7nm->slave)
+ 		writel(0x1, pll_7nm->slave->phy->base + REG_DSI_7nm_PHY_CMN_RBUF_CTRL);
+ 
++	return 0;
++
+ error:
++	writel(0, pll_7nm->phy->base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL);
++	if (pll_7nm->slave)
++		dsi_pll_disable_pll_bias(pll_7nm->slave);
++	dsi_pll_disable_pll_bias(pll_7nm);
+ 	return rc;
+ }
+ 
+@@ -546,6 +558,9 @@
+ {
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+ 
++	if (pll_7nm->bootloader_on || !pll_7nm->phy_enabled)
++		return;
++
+ 	/*
+ 	 * To avoid any stray glitches while abruptly powering down the PLL
+ 	 * make sure to gate the clock using the clock enable bit before
+@@ -575,7 +590,8 @@
+ 	u32 dec;
+ 	u64 pll_freq, tmp64;
+ 
+-	dsi_pll_enable_pll_bias(pll_7nm);
++	if (!pll_7nm->bootloader_on)
++		dsi_pll_enable_pll_bias(pll_7nm);
+ 	dec = readl(base + REG_DSI_7nm_PHY_PLL_DECIMAL_DIV_START_1);
+ 	dec &= 0xff;
+ 
+@@ -600,7 +616,8 @@
+ 	DBG("DSI PLL%d returning vco rate = %lu, dec = %x, frac = %x",
+ 	    pll_7nm->phy->id, (unsigned long)vco_rate, dec, frac);
+ 
+-	dsi_pll_disable_pll_bias(pll_7nm);
++	if (!pll_7nm->bootloader_on)
++		dsi_pll_disable_pll_bias(pll_7nm);
+ 
+ 	return (unsigned long)vco_rate;
+ }
+@@ -635,7 +652,8 @@
+ 	void __iomem *phy_base = pll_7nm->phy->base;
+ 	u32 cmn_clk_cfg0, cmn_clk_cfg1;
+ 
+-	dsi_pll_enable_pll_bias(pll_7nm);
++	if (!pll_7nm->bootloader_on)
++		dsi_pll_enable_pll_bias(pll_7nm);
+ 	cached->pll_out_div = readl(pll_7nm->phy->pll_base +
+ 			REG_DSI_7nm_PHY_PLL_PLL_OUTDIV_RATE);
+ 	cached->pll_out_div &= 0x3;
+@@ -647,7 +665,8 @@
+ 	cmn_clk_cfg1 = readl(phy_base + REG_DSI_7nm_PHY_CMN_CLK_CFG1);
+ 	cached->pll_mux = FIELD_GET(DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK, cmn_clk_cfg1);
+ 
+-	dsi_pll_disable_pll_bias(pll_7nm);
++	if (!pll_7nm->bootloader_on)
++		dsi_pll_disable_pll_bias(pll_7nm);
+ 	DBG("DSI PLL%d outdiv %x bit_clk_div %x pix_clk_div %x pll_mux %x",
+ 	    pll_7nm->phy->id, cached->pll_out_div, cached->bit_clk_div,
+ 	    cached->pix_clk_div, cached->pll_mux);
+@@ -660,6 +679,8 @@
+ 	u32 val;
+ 	int ret;
+ 
++	dsi_pll_enable_pll_bias(pll_7nm);
++
+ 	val = readl(pll_7nm->phy->pll_base + REG_DSI_7nm_PHY_PLL_PLL_OUTDIV_RATE);
+ 	val &= ~0x3;
+ 	val |= cached->pll_out_div;
+@@ -674,6 +695,7 @@
+ 	ret = dsi_pll_7nm_vco_set_rate(phy->vco_hw,
+ 			pll_7nm->vco_current_rate,
+ 			VCO_REF_CLK_RATE);
++	dsi_pll_disable_pll_bias(pll_7nm);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(&pll_7nm->phy->pdev->dev,
+ 			"restore vco rate failed. ret=%d\n", ret);
+@@ -873,6 +895,8 @@
+ 	spin_lock_init(&pll_7nm->pll_enable_lock);
+ 
+ 	pll_7nm->phy = phy;
++	pll_7nm->bootloader_on = dsi_phy_hw_v4_0_is_pll_on(phy);
++	phy->bootloader_on = pll_7nm->bootloader_on;
+ 
+ 	ret = pll_7nm_register(pll_7nm, phy->provided_clocks->hws);
+ 	if (ret) {
+@@ -981,6 +1005,19 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (pll_7nm_list[phy->id] && pll_7nm_list[phy->id]->bootloader_on) {
++		struct dsi_pll_7nm *pll_7nm = pll_7nm_list[phy->id];
++
++		pll_7nm->bootloader_on = false;
++		phy->bootloader_on = false;
++		if (dsi_phy_hw_v4_0_is_pll_on(phy)) {
++			dsi_pll_disable_global_clk(pll_7nm);
++			writel(0, base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL);
++			writel(0, base + REG_DSI_7nm_PHY_CMN_RBUF_CTRL);
++			wmb();
++		}
++	}
++
+ 	if (dsi_phy_hw_v4_0_is_pll_on(phy))
+ 		pr_warn("PLL turned on before configuring PHY\n");
+ 
+@@ -1129,6 +1166,8 @@
+ 
+ 	/* Remove power down from all blocks */
+ 	writel(0x7f, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
++	dsi_pll_enable_pll_bias(to_pll_7nm(phy->vco_hw));
++	to_pll_7nm(phy->vco_hw)->phy_enabled = true;
+ 
+ 	writel(lane_ctrl0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL0);
+ 
+@@ -1140,6 +1179,8 @@
+ 	if (ret) {
+ 		DRM_DEV_ERROR(&phy->pdev->dev, "%s: set pll usecase failed, %d\n",
+ 			__func__, ret);
++		to_pll_7nm(phy->vco_hw)->phy_enabled = false;
++		dsi_pll_disable_pll_bias(to_pll_7nm(phy->vco_hw));
+ 		return ret;
+ 	}
+ 
+@@ -1205,6 +1246,12 @@
+ 
+ 	DBG("");
+ 
++	if (pll_7nm_list[phy->id]) {
++		pll_7nm_list[phy->id]->bootloader_on = false;
++		pll_7nm_list[phy->id]->phy_enabled = false;
++	}
++	phy->bootloader_on = false;
++
+ 	if (dsi_phy_hw_v4_0_is_pll_on(phy))
+ 		pr_warn("Turning OFF PHY while PLL is on\n");
+ 
+@@ -1228,6 +1275,7 @@
+ 	writel(0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL0);
+ 
+ 	/* Turn off all PHY blocks */
++	dsi_pll_disable_pll_bias(to_pll_7nm(phy->vco_hw));
+ 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
+ 	/* make sure phy is turned off */
+diff -ruN a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c	2026-11-20 15:16:25.503923526 +0900
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c	2026-11-24 15:42:17.217172600 +0900
+@@ -697,15 +697,22 @@
+ 	if (IS_ERR(phy->ahb_clk))
+ 		return dev_err_probe(dev, PTR_ERR(phy->ahb_clk), "Unable to get iface clk\n");
+ 
++	ret = clk_prepare_enable(phy->ahb_clk);
++	if (ret)
++		return dev_err_probe(dev, ret, "Failed to enable iface clk\n");
++
+ 	if (phy->cfg->ops.pll_init) {
+ 		ret = phy->cfg->ops.pll_init(phy);
+-		if (ret)
++		if (ret) {
++			clk_disable_unprepare(phy->ahb_clk);
+ 			return dev_err_probe(dev, ret,
+ 					     "PLL init failed; need separate clk driver\n");
++		}
+ 	}
+ 
+ 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
+ 				     phy->provided_clocks);
++	clk_disable_unprepare(phy->ahb_clk);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret,
+ 				     "Failed to register clk provider\n");
+@@ -843,6 +850,11 @@
+ 	return phy->cfg->ops.set_continuous_clock(phy, enable);
+ }
+ 
++bool msm_dsi_phy_is_bootloader_on(struct msm_dsi_phy *phy)
++{
++	return phy && phy->bootloader_on;
++}
++
+ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
+ {
+ 	if (phy->cfg->ops.save_pll_state) {
+diff -ruN a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h	2026-11-24 15:40:45.565758730 +0900
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h	2026-11-24 15:41:18.160261550 +0900
+@@ -117,6 +117,7 @@
+ 
+ 	struct clk_hw *vco_hw;
+ 	bool pll_on;
++	bool bootloader_on;
+ 
+ 	struct clk_hw_onecell_data *provided_clocks;
+ 
+diff -ruN a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+--- a/drivers/gpu/drm/msm/msm_atomic.c	2026-06-27 19:08:18.000000000 +0900
++++ b/drivers/gpu/drm/msm/msm_atomic.c	2026-11-24 14:50:50.983481344 +0900
+@@ -95,6 +95,8 @@
+ 
+ 	kms->funcs->complete_commit(kms, crtc_mask);
+ 	unlock_crtcs(kms, crtc_mask);
++	if (kms->funcs->post_flush)
++		kms->funcs->post_flush(kms, crtc_mask);
+ 	kms->funcs->disable_commit(kms);
+ 
+ out:
+@@ -185,22 +187,7 @@
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+ 	struct msm_kms *kms = priv->kms;
+-	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+-	struct drm_crtc *crtc;
+-	int i, ret = 0;
+-
+-	/*
+-	 * FIXME: stop setting allow_modeset and move this check to the DPU
+-	 * driver.
+-	 */
+-	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state,
+-				      new_crtc_state, i) {
+-		if ((old_crtc_state->ctm && !new_crtc_state->ctm) ||
+-		    (!old_crtc_state->ctm && new_crtc_state->ctm)) {
+-			new_crtc_state->mode_changed = true;
+-			state->allow_modeset = true;
+-		}
+-	}
++	int ret = 0;
+ 
+ 	if (kms && kms->funcs && kms->funcs->check_mode_changed)
+ 		ret = kms->funcs->check_mode_changed(kms, state);
+@@ -315,6 +302,8 @@
+ 	lock_crtcs(kms, crtc_mask);
+ 	kms->funcs->complete_commit(kms, crtc_mask);
+ 	unlock_crtcs(kms, crtc_mask);
++	if (kms->funcs->post_flush)
++		kms->funcs->post_flush(kms, crtc_mask);
+ 	kms->funcs->disable_commit(kms);
+ 
+ 	drm_atomic_helper_commit_hw_done(state);
+diff -ruN a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+--- a/drivers/gpu/drm/msm/msm_drv.h	2026-11-24 16:22:50.710419008 +0900
++++ b/drivers/gpu/drm/msm/msm_drv.h	2026-11-24 16:23:35.343224496 +0900
+@@ -422,9 +422,11 @@
+ #ifdef CONFIG_DRM_MSM_MDSS
+ void msm_mdss_register(void);
+ void msm_mdss_unregister(void);
++void msm_mdss_finish_boot_handover(struct device *dev);
+ #else
+ static inline void msm_mdss_register(void) {}
+ static inline void msm_mdss_unregister(void) {}
++static inline void msm_mdss_finish_boot_handover(struct device *dev) {}
+ #endif
+ 
+ #ifdef CONFIG_DEBUG_FS
+diff -ruN a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
+--- a/drivers/gpu/drm/msm/msm_fbdev.c	2026-11-20 15:16:25.506448893 +0900
++++ b/drivers/gpu/drm/msm/msm_fbdev.c	2026-11-20 15:16:25.523637624 +0900
+@@ -134,12 +134,14 @@
+ 	fbi->fbops = &msm_fb_ops;
+ 
+ 	drm_fb_helper_fill_info(fbi, helper, sizes);
++	fbi->flags |= FBINFO_VIRTFB;
+ 
+ 	fbi->screen_buffer = msm_gem_get_vaddr(bo);
+ 	if (IS_ERR(fbi->screen_buffer)) {
+ 		ret = PTR_ERR(fbi->screen_buffer);
+ 		goto fail;
+ 	}
++	memset(fbi->screen_buffer, 0, bo->size);
+ 	fbi->screen_size = bo->size;
+ 	fbi->fix.smem_start = paddr;
+ 	fbi->fix.smem_len = bo->size;
+diff -ruN a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+--- a/drivers/gpu/drm/msm/msm_kms.h	2026-06-27 19:08:18.000000000 +0900
++++ b/drivers/gpu/drm/msm/msm_kms.h	2026-11-20 15:18:05.992440187 +0900
+@@ -96,6 +96,7 @@
+ 	 * post-commit cleanup.
+ 	 */
+ 	void (*complete_commit)(struct msm_kms *kms, unsigned crtc_mask);
++	void (*post_flush)(struct msm_kms *kms, unsigned crtc_mask);
+ 
+ 	/*
+ 	 * Format handling:
+diff -ruN a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+--- a/drivers/gpu/drm/msm/msm_mdss.c	2026-11-24 16:22:50.708418971 +0900
++++ b/drivers/gpu/drm/msm/msm_mdss.c	2026-11-24 16:35:26.603080410 +0900
+@@ -35,6 +35,7 @@
+ 	struct clk_bulk_data *clocks;
+ 	size_t num_clocks;
+ 	bool is_mdp5;
++	bool boot_handover_held;
+ 	struct {
+ 		unsigned long enabled_mask;
+ 		struct irq_domain *domain;
+@@ -344,6 +345,10 @@
+ 	struct platform_device *pdev = to_platform_device(msm_mdss->dev);
+ 	int irq;
+ 
++	if (msm_mdss->boot_handover_held) {
++		msm_mdss->boot_handover_held = false;
++		pm_runtime_put_sync(msm_mdss->dev);
++	}
+ 	pm_runtime_suspend(msm_mdss->dev);
+ 	pm_runtime_disable(msm_mdss->dev);
+ 	irq_domain_remove(msm_mdss->irq_controller.domain);
+@@ -415,9 +420,11 @@
+ 	int ret;
+ 	int irq;
+ 
+-	ret = msm_mdss_reset(&pdev->dev);
+-	if (ret)
+-		return ERR_PTR(ret);
++	if (is_mdp5) {
++		ret = msm_mdss_reset(&pdev->dev);
++		if (ret)
++			return ERR_PTR(ret);
++	}
+ 
+ 	msm_mdss = devm_kzalloc(&pdev->dev, sizeof(*msm_mdss), GFP_KERNEL);
+ 	if (!msm_mdss)
+@@ -472,6 +479,28 @@
+ 	return msm_mdss;
+ }
+ 
++void msm_mdss_finish_boot_handover(struct device *dev)
++{
++	struct msm_mdss *msm_mdss;
++
++	if (!dev || !dev->driver || strcmp(dev->driver->name, "msm-mdss"))
++		return;
++
++	msm_mdss = dev_get_drvdata(dev);
++	if (!msm_mdss || !msm_mdss->boot_handover_held)
++		return;
++
++	msm_mdss->boot_handover_held = false;
++	pm_runtime_put_sync(dev);
++
++	/*
++	 * DPU scanout and any bootloader-active OLED panel are now cleanly
++	 * asleep and MDSS is runtime suspended; execute the deferred MDSS
++	 * core BCR reset so the first Linux modeset starts from a clean state.
++	 */
++	msm_mdss_reset(dev);
++}
++
+ static int __maybe_unused mdss_runtime_suspend(struct device *dev)
+ {
+ 	struct msm_mdss *mdss = dev_get_drvdata(dev);
+@@ -526,6 +555,19 @@
+ 	platform_set_drvdata(pdev, mdss);
+ 
+ 	/*
++	 * On DPU platforms, defer the MDSS core BCR reset and hold MDSS_GDSC
++	 * awake across child device probes (dsi_phy, dsi_get_config) so
++	 * dpu_kms_hw_init() can cleanly quiesce any bootloader scanout and
++	 * send LPM DBV=0 / DISPLAY_OFF / SLEEP_IN to an active OLED panel
++	 * BEFORE DISP_CC_MDSS_CORE_BCR resets MDSS. Must run AFTER
++	 * platform_set_drvdata() so mdss_runtime_resume() sees mdss.
++	 */
++	if (!is_mdp5) {
++		if (!pm_runtime_resume_and_get(dev))
++			mdss->boot_handover_held = true;
++	}
++
++	/*
+ 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
+ 	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.
+ 	 * Populate the children devices, find the MDP5/DPU node, and then add
+diff -ruN a/drivers/gpu/drm/panel/panel-ddic-ch13726a.c b/drivers/gpu/drm/panel/panel-ddic-ch13726a.c
+--- a/drivers/gpu/drm/panel/panel-ddic-ch13726a.c	2026-11-20 15:16:25.507593127 +0900
++++ b/drivers/gpu/drm/panel/panel-ddic-ch13726a.c	2026-11-20 15:22:34.496486426 +0900
+@@ -8,6 +8,7 @@
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/regulator/consumer.h>
+ 
+@@ -22,9 +23,13 @@
+ 	struct mipi_dsi_device *dsi;
+ 	struct regulator_bulk_data supplies[4];
+ 	struct gpio_desc *reset_gpio;
++	struct backlight_device *backlight;
+ 	const struct drm_display_mode *display_mode;
+ 	enum drm_panel_orientation orientation;
++	struct mutex lock;
+ 	bool prepared;
++	bool enabled;
++	bool unblanked;
+ };
+ 
+ static inline struct ch13726a_panel *to_ch13726a_panel(struct drm_panel *panel)
+@@ -50,26 +55,84 @@
+ 
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xf0, 0x50);
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xb9, 0x00);
+-	
++	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x00);
++
+ 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 120);
+ 
++	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x00);
+ 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+ 
+ 	return dsi_ctx.accum_err;
+ }
+ 
++static int ch13726a_enable(struct drm_panel *panel)
++{
++	struct ch13726a_panel *ctx = to_ch13726a_panel(panel);
++
++	mutex_lock(&ctx->lock);
++	ctx->enabled = true;
++	ctx->unblanked = false;
++	mutex_unlock(&ctx->lock);
++
++	return 0;
++}
++
++static int ch13726a_unblank(struct drm_panel *panel)
++{
++	struct ch13726a_panel *ctx = to_ch13726a_panel(panel);
++	struct mipi_dsi_device *dsi = ctx->dsi;
++	u16 brightness;
++	int ret;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled) {
++		mutex_unlock(&ctx->lock);
++		return -EAGAIN;
++	}
++	if (ctx->unblanked) {
++		mutex_unlock(&ctx->lock);
++		return 0;
++	}
++
++	brightness = ctx->backlight ?
++		     backlight_get_brightness(ctx->backlight) : 255;
++	if (!brightness && ctx->backlight &&
++	    !backlight_is_blank(ctx->backlight)) {
++		ctx->backlight->props.brightness = 90;
++		brightness = 90;
++	}
++
++	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	ret = mipi_dsi_dcs_set_display_brightness(dsi, brightness);
++	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	if (ret < 0)
++		ret = mipi_dsi_dcs_set_display_brightness(dsi, brightness);
++	if (ret >= 0)
++		ctx->unblanked = true;
++
++	mutex_unlock(&ctx->lock);
++	return ret < 0 ? ret : 0;
++}
++
+ static int ch13726a_disable(struct drm_panel *panel)
+ {
+ 	struct ch13726a_panel *ctx = to_ch13726a_panel(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 
++	mutex_lock(&ctx->lock);
++	ctx->enabled = false;
++	ctx->unblanked = false;
+ 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+ 
++	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x00);
+ 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 50);
+ 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+ 
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	mutex_unlock(&ctx->lock);
++
+ 	return dsi_ctx.accum_err;
+ }
+ 
+@@ -79,11 +142,15 @@
+ 	struct device *dev = &ctx->dsi->dev;
+ 	int ret;
+ 
+-	if (ctx->prepared)
++	mutex_lock(&ctx->lock);
++	if (ctx->prepared) {
++		mutex_unlock(&ctx->lock);
+ 		return 0;
++	}
+ 
+ 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+ 	if (ret < 0) {
++		mutex_unlock(&ctx->lock);
+ 		dev_err(dev, "Failed to enable regulators: %d\n", ret);
+ 		return ret;
+ 	}
+@@ -95,12 +162,15 @@
+ 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
+ 		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+ 		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++		mutex_unlock(&ctx->lock);
+ 		return ret;
+ 	}
+ 
+ 	msleep(28);
+ 
+ 	ctx->prepared = true;
++	ctx->unblanked = false;
++	mutex_unlock(&ctx->lock);
+ 
+ 	return 0;
+ }
+@@ -109,13 +179,19 @@
+ {
+ 	struct ch13726a_panel *ctx = to_ch13726a_panel(panel);
+ 
+-	if (!ctx->prepared)
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared) {
++		mutex_unlock(&ctx->lock);
+ 		return 0;
++	}
+ 
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+ 	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+ 
++	ctx->enabled = false;
++	ctx->unblanked = false;
+ 	ctx->prepared = false;
++	mutex_unlock(&ctx->lock);
+ 	return 0;
+ }
+ 
+@@ -191,6 +267,8 @@
+ static const struct drm_panel_funcs ch13726a_panel_funcs = {
+ 	.prepare = ch13726a_prepare,
+ 	.unprepare = ch13726a_unprepare,
++	.enable = ch13726a_enable,
++	.unblank = ch13726a_unblank,
+ 	.disable = ch13726a_disable,
+ 	.get_modes = ch13726a_get_modes,
+ 	.get_orientation = ch13726a_get_orientation,
+@@ -203,13 +281,17 @@
+ 	u16 brightness = backlight_get_brightness(bl);
+ 	int ret;
+ 
+-	if (!ctx->prepared)
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled || !ctx->unblanked) {
++		mutex_unlock(&ctx->lock);
+ 		return 0;
++	}
+ 
+ 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+ 
+ 	ret = mipi_dsi_dcs_set_display_brightness(dsi, brightness);
+ 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	mutex_unlock(&ctx->lock);
+ 
+ 	return ret;
+ }
+@@ -242,6 +324,8 @@
+ 	if (!ctx)
+ 		return -ENOMEM;
+ 
++	mutex_init(&ctx->lock);
++
+ 	ctx->display_mode = of_device_get_match_data(dev);
+ 
+ 	ctx->supplies[0].supply = "vdd1v2";
+@@ -254,7 +338,7 @@
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
+ 
+-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(ctx->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "Failed to get reset-gpios\n");
+@@ -277,9 +361,9 @@
+ 		       DRM_MODE_CONNECTOR_DSI);
+ 	ctx->panel.prepare_prev_first = true;
+ 
+-	ctx->panel.backlight = ch13726a_create_backlight(dsi);
+-	if (IS_ERR(ctx->panel.backlight))
+-		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
++	ctx->backlight = ch13726a_create_backlight(dsi);
++	if (IS_ERR(ctx->backlight))
++		return dev_err_probe(dev, PTR_ERR(ctx->backlight),
+ 				     "Failed to create backlight\n");
+ 
+ 	drm_panel_add(&ctx->panel);
+diff -ruN a/drivers/gpu/drm/panel/panel-visionox-vtdr6130-cog.c b/drivers/gpu/drm/panel/panel-visionox-vtdr6130-cog.c
+--- a/drivers/gpu/drm/panel/panel-visionox-vtdr6130-cog.c	2026-11-22 11:12:33.441873753 +0900
++++ b/drivers/gpu/drm/panel/panel-visionox-vtdr6130-cog.c	2026-11-24 15:42:58.251805629 +0900
+@@ -33,9 +33,12 @@
+ 
+ 	struct gpio_desc *reset_gpio;
+ 	struct regulator_bulk_data *supplies;
++	struct backlight_device *backlight;
+ 	struct mutex lock;
++	bool boot_handover_done;
+ 	bool prepared;
+ 	bool enabled;
++	bool unblanked;
+ 	u16 last_brightness;
+ };
+ 
+@@ -120,12 +123,14 @@
+ 
+ 	int cur_mode = vtdr6130_get_current_mode(pinfo);
+ 	int cur_vrefresh = drm_mode_vrefresh(&pinfo->desc->modes[cur_mode]);
+-	u16 brightness = pinfo->panel.backlight ?
+-			 pinfo->panel.backlight->props.brightness : 0x07ff;
+ 
+-	if (!brightness)
+-		brightness = 0x07ff;
+-	pinfo->last_brightness = brightness;
++	/*
++	 * Start SET_DISPLAY_ON at DBV=0x0000 (0% OLED emission) so uninitialized
++	 * Command-Mode SRAM GRAM contents are never visible before DPU finishes
++	 * transferring the first DSC frame; vtdr6130_unblank() restores target
++	 * brightness synchronously in dpu_kms_post_flush() after PP_DONE.
++	 */
++	pinfo->last_brightness = 0;
+ 
+ 	pinfo->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+ 
+@@ -133,9 +138,9 @@
+ 	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+ 				     MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+-	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx,
+-					 MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+-					 brightness >> 8, brightness & 0xff);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
++				     MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++				     0x00, 0x00);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x02);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_ADDRESS_MODE, 0x02);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x59, 0x09);
+@@ -210,6 +215,15 @@
+ 	drm_dsc_pps_payload_pack(&pps, &pinfo->desc->dsc);
+ 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+ 
++	/*
++	 * Re-assert DBV=0x0000 after EXIT_SLEEP_MODE right before
++	 * SET_DISPLAY_ON so waking the OLED booster can never flash a
++	 * default non-zero brightness before Frame 1/2 land in SRAM.
++	 */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
++				     MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++				     0x00, 0x00);
++
+ 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 50);
+ 
+@@ -243,6 +257,39 @@
+ 	}
+ };
+ 
++/*
++ * SM8250 Visionox panels (RP5 / Flip 2): expose 60 Hz as preferred (index 0)
++ * and 120 Hz as secondary (index 1) so OpenABL -> fbdev -> Plymouth ->
++ * Gamescope stay in one continuous 60 Hz mode (50% VBLANK, zero 120->60 Hz
++ * boot modeset) while Steam QAM / dynamic_refresh still switch to 120 Hz.
++ */
++static const struct drm_display_mode vtdr6130_sm8250_modes[] = {
++	{
++		/* 60Hz (preferred) */
++		.clock = (1080 + 16 + 2 + 22) * (1920 + 16 + 4 + 1972) * 60 / 1000,
++		.hdisplay = 1080,
++		.hsync_start = 1080 + 16,
++		.hsync_end = 1080 + 16 + 2,
++		.htotal = 1080 + 16 + 2 + 22,
++		.vdisplay = 1920,
++		.vsync_start = 1920 + 16,
++		.vsync_end = 1920 + 16 + 4,
++		.vtotal = 1920 + 16 + 4 + 1972,
++	},
++	{
++		/* 120Hz */
++		.clock = (1080 + 16 + 2 + 22) * (1920 + 20 + 4 + 16) * 120 / 1000,
++		.hdisplay = 1080,
++		.hsync_start = 1080 + 16,
++		.hsync_end = 1080 + 16 + 2,
++		.htotal = 1080 + 16 + 2 + 22,
++		.vdisplay = 1920,
++		.vsync_start = 1920 + 20,
++		.vsync_end = 1920 + 20 + 4,
++		.vtotal = 1920 + 20 + 4 + 16,
++	}
++};
++
+ static struct panel_desc vtdr6130_rp6_desc = {
+ 	.modes = vtdr6130_rp6_modes,
+ 	.num_modes = 1,
+@@ -268,8 +315,8 @@
+ };
+ 
+ static struct panel_desc vtdr6130_sm8250_desc = {
+-	.modes = vtdr6130_rp6_modes,
+-	.num_modes = ARRAY_SIZE(vtdr6130_rp6_modes),
++	.modes = vtdr6130_sm8250_modes,
++	.num_modes = ARRAY_SIZE(vtdr6130_sm8250_modes),
+ 	.width_mm = 68,
+ 	.height_mm = 120,
+ 	.bpc = 8,
+@@ -319,11 +366,43 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * On initial boot handover from OpenABL (where vdda_panel was kept on
++	 * via regulator-boot-on so the splash never discharged early), blank
++	 * OLED emission and enter sleep cleanly in LPM before asserting RESX
++	 * and cold-cycling the panel regulators so VTDR6130 always starts its
++	 * DSC/GRAM state machine from a true cold power-on with zero edge
++	 * discharge lines.
++	 */
++	if (!pinfo->boot_handover_done) {
++		pinfo->boot_handover_done = true;
++		/*
++		 * msm_dsi_host_quiesce_bootloader_panel() already sent
++		 * DBV=0x0000 -> SET_DISPLAY_OFF -> ENTER_SLEEP in LPM before
++		 * dsi_7nm_phy_enable() touched the MIPI lanes. Cold-cycle
++		 * RESX and panel regulators now while the panel is asleep so
++		 * VTDR6130 always starts its DSC/GRAM engine from a clean cold
++		 * power-on with zero discharge lines or noise.
++		 */
++		gpiod_direction_output(pinfo->reset_gpio, 1);
++		regulator_bulk_disable(pinfo->desc->num_supplies, pinfo->supplies);
++		msleep(50);
++		ret = regulator_bulk_enable(pinfo->desc->num_supplies, pinfo->supplies);
++		if (ret < 0) {
++			mutex_unlock(&pinfo->lock);
++			dev_err(panel->dev, "failed to re-enable regulators: %d\n", ret);
++			return ret;
++		}
++		msleep(20);
++	} else {
++		usleep_range(10000, 12000);
++	}
++
+ 	vtdr6130_reset(pinfo);
+ 
+ 	ret = pinfo->desc->init_sequence(pinfo);
+ 	if (ret < 0) {
+-		gpiod_set_value_cansleep(pinfo->reset_gpio, 1);
++		gpiod_direction_output(pinfo->reset_gpio, 1);
+ 		regulator_bulk_disable(pinfo->desc->num_supplies, pinfo->supplies);
+ 		mutex_unlock(&pinfo->lock);
+ 		dev_err(panel->dev, "failed to initialize panel: %d\n", ret);
+@@ -331,6 +410,7 @@
+ 	}
+ 
+ 	pinfo->prepared = true;
++	pinfo->unblanked = false;
+ 	mutex_unlock(&pinfo->lock);
+ 
+ 	return 0;
+@@ -342,11 +422,52 @@
+ 
+ 	mutex_lock(&pinfo->lock);
+ 	pinfo->enabled = true;
++	pinfo->unblanked = false;
+ 	mutex_unlock(&pinfo->lock);
+ 
+ 	return 0;
+ }
+ 
++static int vtdr6130_unblank(struct drm_panel *panel)
++{
++	struct panel_info *pinfo = to_panel_info(panel);
++	struct mipi_dsi_device *dsi = pinfo->dsi;
++	u16 brightness;
++	int ret;
++
++	mutex_lock(&pinfo->lock);
++	if (!pinfo->prepared || !pinfo->enabled) {
++		mutex_unlock(&pinfo->lock);
++		return -EAGAIN;
++	}
++	if (pinfo->unblanked) {
++		mutex_unlock(&pinfo->lock);
++		return 0;
++	}
++
++	brightness = pinfo->backlight ?
++		     backlight_get_brightness(pinfo->backlight) : 0x07ff;
++	if (!brightness && (!pinfo->backlight ||
++			    !backlight_is_blank(pinfo->backlight))) {
++		if (pinfo->backlight)
++			pinfo->backlight->props.brightness = 0x07ff;
++		brightness = 0x07ff;
++	}
++
++	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
++	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	if (ret < 0)
++		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
++	if (ret >= 0) {
++		pinfo->last_brightness = brightness;
++		pinfo->unblanked = true;
++	}
++
++	mutex_unlock(&pinfo->lock);
++	return ret < 0 ? ret : 0;
++}
++
+ static int vtdr6130_disable(struct drm_panel *panel)
+ {
+ 	struct panel_info *pinfo = to_panel_info(panel);
+@@ -354,12 +475,33 @@
+ 
+ 	mutex_lock(&pinfo->lock);
+ 	pinfo->enabled = false;
++	pinfo->unblanked = false;
++	pinfo->last_brightness = 0;
+ 	pinfo->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+ 
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
++				     MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++				     0x00, 0x00);
++	mipi_dsi_msleep(&dsi_ctx, 35);
+ 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 50);
+ 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 120);
++
++	pinfo->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	if (dsi_ctx.accum_err) {
++		struct mipi_dsi_multi_context lpm_ctx = { .dsi = pinfo->dsi };
++
++		mipi_dsi_dcs_write_seq_multi(&lpm_ctx,
++					     MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++					     0x00, 0x00);
++		mipi_dsi_msleep(&lpm_ctx, 35);
++		mipi_dsi_dcs_set_display_off_multi(&lpm_ctx);
++		mipi_dsi_msleep(&lpm_ctx, 50);
++		mipi_dsi_dcs_enter_sleep_mode_multi(&lpm_ctx);
++		mipi_dsi_msleep(&lpm_ctx, 120);
++		dsi_ctx.accum_err = lpm_ctx.accum_err;
++	}
+ 	mutex_unlock(&pinfo->lock);
+ 
+ 	return dsi_ctx.accum_err;
+@@ -377,8 +519,10 @@
+ 
+ 	pinfo->prepared = false;
+ 	pinfo->enabled = false;
++	pinfo->unblanked = false;
+ 	gpiod_set_value_cansleep(pinfo->reset_gpio, 1);
+ 	regulator_bulk_disable(pinfo->desc->num_supplies, pinfo->supplies);
++	msleep(50);
+ 	mutex_unlock(&pinfo->lock);
+ 
+ 	return 0;
+@@ -438,6 +582,7 @@
+ 
+ static const struct drm_panel_funcs vtdr6130_panel_funcs = {
+ 	.enable = vtdr6130_enable,
++	.unblank = vtdr6130_unblank,
+ 	.disable = vtdr6130_disable,
+ 	.prepare = vtdr6130_prepare,
+ 	.unprepare = vtdr6130_unprepare,
+@@ -453,7 +598,7 @@
+ 	int ret;
+ 
+ 	mutex_lock(&pinfo->lock);
+-	if (!pinfo->prepared || !pinfo->enabled ||
++	if (!pinfo->prepared || !pinfo->enabled || !pinfo->unblanked ||
+ 	    brightness == pinfo->last_brightness) {
+ 		mutex_unlock(&pinfo->lock);
+ 		return 0;
+@@ -480,7 +625,7 @@
+ 	struct device *dev = &dsi->dev;
+ 	const struct backlight_properties props = {
+ 		.type = BACKLIGHT_RAW,
+-		.brightness = 4095,
++		.brightness = 3071,
+ 		.max_brightness = 4095,
+ 	};
+ 
+@@ -510,7 +655,7 @@
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
+ 
+-	pinfo->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	pinfo->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+ 	if (IS_ERR(pinfo->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(pinfo->reset_gpio), "failed to get reset gpio\n");
+ 
+@@ -525,9 +670,9 @@
+ 
+ 	pinfo->panel.prepare_prev_first = true;
+ 
+-    pinfo->panel.backlight = vtdr6130_create_backlight(dsi);
+-	if (IS_ERR(pinfo->panel.backlight))
+-		return dev_err_probe(dev, PTR_ERR(pinfo->panel.backlight),
++	pinfo->backlight = vtdr6130_create_backlight(dsi);
++	if (IS_ERR(pinfo->backlight))
++		return dev_err_probe(dev, PTR_ERR(pinfo->backlight),
+ 				     "Failed to create backlight\n");
+ 
+ 	drm_panel_add(&pinfo->panel);
+diff -ruN a/include/drm/drm_bridge.h b/include/drm/drm_bridge.h
+--- a/include/drm/drm_bridge.h	2026-06-27 19:08:18.000000000 +0900
++++ b/include/drm/drm_bridge.h	2026-11-20 15:18:01.675375061 +0900
+@@ -1572,12 +1572,24 @@
+ struct drm_bridge *drmm_panel_bridge_add(struct drm_device *drm,
+ 					     struct drm_panel *panel);
+ struct drm_connector *drm_panel_bridge_connector(struct drm_bridge *bridge);
++bool drm_panel_bridge_unblank_pending(const struct drm_bridge *bridge);
++int drm_panel_bridge_unblank(struct drm_bridge *bridge);
+ #else
+ static inline bool drm_bridge_is_panel(const struct drm_bridge *bridge)
+ {
+ 	return false;
+ }
+ 
++static inline bool drm_panel_bridge_unblank_pending(const struct drm_bridge *bridge)
++{
++	return false;
++}
++
++static inline int drm_panel_bridge_unblank(struct drm_bridge *bridge)
++{
++	return 0;
++}
++
+ static inline int drm_panel_bridge_set_orientation(struct drm_connector *connector,
+ 						   struct drm_bridge *bridge)
+ {
+diff -ruN a/include/drm/drm_panel.h b/include/drm/drm_panel.h
+--- a/include/drm/drm_panel.h	2026-06-27 19:08:18.000000000 +0900
++++ b/include/drm/drm_panel.h	2026-11-20 15:20:51.686938028 +0900
+@@ -90,6 +90,16 @@
+ 	int (*enable)(struct drm_panel *panel);
+ 
+ 	/**
++	 * @unblank:
++	 *
++	 * Unblank panel emission after the display controller has completed
++	 * transferring the first active frame following enable().
++	 *
++	 * This function is optional.
++	 */
++	int (*unblank)(struct drm_panel *panel);
++
++	/**
+ 	 * @disable:
+ 	 *
+ 	 * Disable panel (turn off back light, etc.).
+@@ -283,6 +293,14 @@
+ 	bool enabled;
+ 
+ 	/**
++	 * @unblank_pending:
++	 *
++	 * If true then panel->funcs->unblank() needs to be invoked once the
++	 * first active frame has finished transferring.
++	 */
++	bool unblank_pending;
++
++	/**
+ 	 * @container: Pointer to the private driver struct embedding this
+ 	 * @struct drm_panel.
+ 	 */
+@@ -334,6 +352,8 @@
+ void drm_panel_unprepare(struct drm_panel *panel);
+ 
+ void drm_panel_enable(struct drm_panel *panel);
++bool drm_panel_unblank_pending(const struct drm_panel *panel);
++int drm_panel_unblank(struct drm_panel *panel);
+ void drm_panel_disable(struct drm_panel *panel);
+ 
+ int drm_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector);

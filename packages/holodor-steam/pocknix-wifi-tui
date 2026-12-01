@@ -9,6 +9,8 @@ to Wi-Fi using the handheld's built-in D-pad / analog stick / A-B-X-Y buttons
 without needing a USB keyboard or removing the SD card to create wifi.txt.
 """
 
+from collections import deque
+import errno
 import fcntl
 import glob
 import os
@@ -17,11 +19,12 @@ import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
 import tty
 
 # Linux input event constants (64-bit: struct timeval (16B) + type(H) + code(H) + value(i) = 24B)
-EVENT_FMT = "<llHHi"
+EVENT_FMT = "<qqHHi"
 EVENT_SIZE = struct.calcsize(EVENT_FMT)
 
 EV_KEY = 0x01
@@ -97,15 +100,29 @@ class InputPoller:
     def __init__(self, tty_in_fd: int | None):
         self.tty_in_fd = tty_in_fd
         self.ev_fds: dict[str, int] = {}
+        self.hidraw_fds: dict[str, int] = {}
         self.abs_ranges: dict[tuple[int, int], tuple[int, int]] = {}
         self.hat_state: dict[tuple[int, int], int] = {}
         self.stick_state: dict[tuple[int, int], int] = {}
+        self.deck_btn_state: dict[int, tuple[int, int]] = {}
+        self.deck_stick_state: dict[int, tuple[int, int]] = {}
+        self.queue: deque[tuple[str, str]] = deque()
         self.last_scan = 0.0
+        self._logged_initial = False
         self.rescan_devices()
+
+    def _evdev_name(self, path: str) -> str:
+        ev = os.path.basename(path)
+        try:
+            with open(f"/sys/class/input/{ev}/device/name", "r", encoding="utf-8", errors="ignore") as f:
+                return f.read().strip()
+        except OSError:
+            return "?"
 
     def rescan_devices(self) -> None:
         now = time.monotonic()
-        if now - self.last_scan < 2.0:
+        interval = 2.0 if self.hidraw_fds else 0.5
+        if now - self.last_scan < interval:
             return
         self.last_scan = now
         for path in sorted(glob.glob("/dev/input/event*")):
@@ -122,143 +139,315 @@ class InputPoller:
                             self.abs_ranges[(fd, axis)] = (minimum, maximum)
                     except OSError:
                         pass
+            except OSError as e:
+                if not self._logged_initial:
+                    print(f"[wifi-tui] skip {path} ({self._evdev_name(path)}): {e}", file=sys.stderr, flush=True)
+
+        # InputPlumber grabs the physical gamepad /dev/input/event* nodes (chmod 000)
+        # and routes all controller input to its virtual Steam Deck target (deck-uhid,
+        # 28DE:12F0 / 28DE:1205) on /dev/hidraw*. Because CONFIG_HID_STEAM is unset
+        # in the kernel so hid-steam does not fight Steam Input over lizard mode,
+        # deck-uhid exposes /dev/hidraw* without a /dev/input/event* node.
+        for path in sorted(glob.glob("/dev/hidraw*")):
+            if path in self.hidraw_fds:
+                continue
+            name = os.path.basename(path)
+            uevent_path = f"/sys/class/hidraw/{name}/device/uevent"
+            try:
+                with open(uevent_path, "r", encoding="utf-8", errors="ignore") as f:
+                    uevent = f.read().upper()
+                if "28DE" not in uevent or ("1205" not in uevent and "12F0" not in uevent):
+                    continue
             except OSError:
                 pass
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                self.hidraw_fds[path] = fd
+            except OSError as e:
+                if not self._logged_initial:
+                    print(f"[wifi-tui] skip {path}: {e}", file=sys.stderr, flush=True)
+
+        if not self._logged_initial:
+            self._logged_initial = True
+            evs = [f"{os.path.basename(p)}({self._evdev_name(p)})" for p in sorted(self.ev_fds)]
+            hids = [os.path.basename(p) for p in sorted(self.hidraw_fds)]
+            print(f"[wifi-tui] opened evdev={evs} hidraw={hids}", file=sys.stderr, flush=True)
 
     def close(self) -> None:
-        for fd in list(self.ev_fds.values()):
+        for fd in list(self.ev_fds.values()) + list(self.hidraw_fds.values()):
             try:
                 os.close(fd)
             except OSError:
                 pass
         self.ev_fds.clear()
+        self.hidraw_fds.clear()
+
+    def _parse_deck_hidraw(self, fd: int, raw: bytes) -> None:
+        # Valve Steam Deck (28DE:12F0 / 28DE:1205) 64-byte HID input report (type 0x09 or 0x01).
+        # Process every packet in the batch and queue all press edges in order so rapid
+        # D-pad / button taps are never dropped.
+        if len(raw) == 65 and raw[0] == 0x00:
+            raw = raw[1:]
+        for off in range(0, len(raw) - 63, 64):
+            pkt = raw[off : off + 64]
+            if pkt[0] != 0x01 or pkt[1] != 0x00 or pkt[2] not in (0x01, 0x09):
+                continue
+            b8 = pkt[8]
+            b9 = pkt[9]
+            prev_b8, prev_b9 = self.deck_btn_state.get(fd, (0, 0))
+            self.deck_btn_state[fd] = (b8, b9)
+            p8 = b8 & ~prev_b8
+            p9 = b9 & ~prev_b9
+
+            if p9 & (1 << 0):
+                self.queue.append(("UP", ""))
+            if p9 & (1 << 3):
+                self.queue.append(("DOWN", ""))
+            if p9 & (1 << 2):
+                self.queue.append(("LEFT", ""))
+            if p9 & (1 << 1):
+                self.queue.append(("RIGHT", ""))
+            if p8 & (1 << 7):  # BTN_A (South)
+                self.queue.append(("CONFIRM", ""))
+            if p8 & (1 << 5):  # BTN_B (East)
+                self.queue.append(("BACK", ""))
+            if p8 & (1 << 6):  # BTN_X (North)
+                self.queue.append(("BKSP", ""))
+            if p8 & ((1 << 4) | (1 << 3) | (1 << 2)):  # BTN_Y / L1 / R1
+                self.queue.append(("SHIFT", ""))
+            if p9 & (1 << 6):  # BTN_START
+                self.queue.append(("START", ""))
+            if p9 & (1 << 4):  # BTN_SELECT
+                self.queue.append(("SELECT", ""))
+
+            if pkt[2] == 0x09:
+                lx, ly = struct.unpack_from("<hh", pkt, 48)
+            else:
+                lx, ly = struct.unpack_from("<hh", pkt, 16)
+            sx = -1 if lx < -18000 else (1 if lx > 18000 else 0)
+            # In Steam Deck HID report (0x09), positive Y is UP
+            sy = -1 if ly > 18000 else (1 if ly < -18000 else 0)
+            prev_sx, prev_sy = self.deck_stick_state.get(fd, (0, 0))
+            self.deck_stick_state[fd] = (sx, sy)
+            if sx != prev_sx and sx != 0:
+                self.queue.append(("LEFT" if sx < 0 else "RIGHT", ""))
+            if sy != prev_sy and sy != 0:
+                self.queue.append(("UP" if sy < 0 else "DOWN", ""))
 
     def poll_action(self, timeout: float = 0.25) -> tuple[str, str]:
         """Returns (action, char). Actions: UP, DOWN, LEFT, RIGHT, CONFIRM, BACK, BKSP, SHIFT, START, SELECT, CHAR, NONE."""
-        self.rescan_devices()
-        rlist = list(self.ev_fds.values())
-        if self.tty_in_fd is not None:
-            rlist.append(self.tty_in_fd)
-        if not rlist:
-            time.sleep(timeout)
-            return ("NONE", "")
+        if self.queue:
+            return self.queue.popleft()
 
-        try:
-            ready, _, _ = select.select(rlist, [], [], timeout)
-        except Exception:
-            return ("NONE", "")
+        deadline = time.monotonic() + timeout
+        while True:
+            self.rescan_devices()
+            rlist = list(self.ev_fds.values()) + list(self.hidraw_fds.values())
+            if self.tty_in_fd is not None:
+                rlist.append(self.tty_in_fd)
+            if not rlist:
+                rem = deadline - time.monotonic()
+                if rem > 0:
+                    time.sleep(rem)
+                return ("NONE", "")
 
-        for fd in ready:
-            if fd == self.tty_in_fd:
-                try:
-                    data = os.read(fd, 16)
-                except OSError:
-                    continue
-                if not data:
-                    continue
-                if data == b"\x1b[A":
-                    return ("UP", "")
-                if data == b"\x1b[B":
-                    return ("DOWN", "")
-                if data == b"\x1b[C":
-                    return ("RIGHT", "")
-                if data == b"\x1b[D":
-                    return ("LEFT", "")
-                if data == b"\x1b":
-                    return ("BACK", "")
-                if data in (b"\r", b"\n"):
-                    return ("CONFIRM", "\n")
-                if data in (b"\x7f", b"\x08"):
-                    return ("BKSP", "")
-                if data == b"\t":
-                    return ("SHIFT", "")
-                try:
-                    ch = data.decode("utf-8", errors="ignore")
-                    if len(ch) == 1 and 32 <= ord(ch) <= 126:
-                        return ("CHAR", ch)
-                except Exception:
-                    pass
-                continue
-
-            # Evdev fd
+            rem = max(0.0, deadline - time.monotonic())
             try:
-                raw = os.read(fd, EVENT_SIZE * 16)
-            except OSError:
-                # Device unplugged
-                for k, v in list(self.ev_fds.items()):
-                    if v == fd:
-                        del self.ev_fds[k]
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+                ready, _, _ = select.select(rlist, [], [], rem)
+            except InterruptedError:
                 continue
+            except OSError as e:
+                print(f"[wifi-tui] select error: {e}", file=sys.stderr, flush=True)
+                # Drop any invalid fd so one bad handle never disables all input.
+                for d in (self.ev_fds, self.hidraw_fds):
+                    for k, v in list(d.items()):
+                        try:
+                            select.select([v], [], [], 0)
+                        except OSError:
+                            del d[k]
+                            try:
+                                os.close(v)
+                            except OSError:
+                                pass
+                return ("NONE", "")
 
-            for off in range(0, len(raw) - EVENT_SIZE + 1, EVENT_SIZE):
-                _, _, ev_type, ev_code, ev_val = struct.unpack_from(EVENT_FMT, raw, off)
-                if ev_type == EV_KEY and ev_val in (1, 2):  # press or autorepeat
-                    if ev_code in (KEY_UP, BTN_DPAD_UP, KEY_VOLUMEUP):
-                        return ("UP", "")
-                    if ev_code in (KEY_DOWN, BTN_DPAD_DOWN, KEY_VOLUMEDOWN):
-                        return ("DOWN", "")
-                    if ev_code in (KEY_LEFT, BTN_DPAD_LEFT):
-                        return ("LEFT", "")
-                    if ev_code in (KEY_RIGHT, BTN_DPAD_RIGHT):
-                        return ("RIGHT", "")
-                    if ev_code in (BTN_SOUTH, KEY_ENTER, KEY_KPENTER, KEY_POWER):
-                        return ("CONFIRM", "")
-                    if ev_code in (BTN_EAST, KEY_ESC):
-                        return ("BACK", "")
-                    if ev_code in (BTN_NORTH, KEY_BACKSPACE):
-                        return ("BKSP", "")
-                    if ev_code in (BTN_WEST, BTN_TL, BTN_TR, KEY_TAB):
-                        return ("SHIFT", "")
-                    if ev_code == BTN_START and ev_val == 1:
-                        return ("START", "")
-                    if ev_code == BTN_SELECT and ev_val == 1:
-                        return ("SELECT", "")
-                elif ev_type == EV_ABS:
-                    if ev_code in (ABS_HAT0X, ABS_HAT0Y):
-                        prev = self.hat_state.get((fd, ev_code), 0)
-                        self.hat_state[(fd, ev_code)] = ev_val
-                        if ev_val != prev and ev_val != 0:
-                            if ev_code == ABS_HAT0X:
-                                return ("LEFT" if ev_val < 0 else "RIGHT", "")
-                            else:
-                                return ("UP" if ev_val < 0 else "DOWN", "")
-                    elif ev_code in (ABS_X, ABS_Y) and (fd, ev_code) in self.abs_ranges:
-                        mn, mx = self.abs_ranges[(fd, ev_code)]
-                        mid = (mn + mx) / 2.0
-                        half = (mx - mn) / 2.0
-                        norm = (ev_val - mid) / half if half > 0 else 0.0
-                        state = -1 if norm < -0.6 else (1 if norm > 0.6 else 0)
-                        prev = self.stick_state.get((fd, ev_code), 0)
-                        self.stick_state[(fd, ev_code)] = state
-                        if state != prev and state != 0:
-                            if ev_code == ABS_X:
-                                return ("LEFT" if state < 0 else "RIGHT", "")
-                            else:
-                                return ("UP" if state < 0 else "DOWN", "")
-        return ("NONE", "")
+            if not ready:
+                return ("NONE", "")
+
+            hidraw_fd_set = set(self.hidraw_fds.values())
+            for fd in ready:
+                if fd == self.tty_in_fd:
+                    try:
+                        data = os.read(fd, 16)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError:
+                        continue
+                    if not data:
+                        continue
+                    if data == b"\x1b[A":
+                        self.queue.append(("UP", ""))
+                    elif data == b"\x1b[B":
+                        self.queue.append(("DOWN", ""))
+                    elif data == b"\x1b[C":
+                        self.queue.append(("RIGHT", ""))
+                    elif data == b"\x1b[D":
+                        self.queue.append(("LEFT", ""))
+                    elif data == b"\x1b":
+                        self.queue.append(("BACK", ""))
+                    elif data in (b"\r", b"\n"):
+                        self.queue.append(("CONFIRM", "\n"))
+                    elif data in (b"\x7f", b"\x08"):
+                        self.queue.append(("BKSP", ""))
+                    elif data == b"\t":
+                        self.queue.append(("SHIFT", ""))
+                    else:
+                        try:
+                            ch = data.decode("utf-8", errors="ignore")
+                            for c in ch:
+                                if 32 <= ord(c) <= 126:
+                                    self.queue.append(("CHAR", c))
+                        except Exception:
+                            pass
+                    continue
+
+                if fd in hidraw_fd_set:
+                    try:
+                        raw = os.read(fd, 64 * 16)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError as e:
+                        if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                            continue
+                        for k, v in list(self.hidraw_fds.items()):
+                            if v == fd:
+                                del self.hidraw_fds[k]
+                        self.deck_btn_state.pop(fd, None)
+                        self.deck_stick_state.pop(fd, None)
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        continue
+                    self._parse_deck_hidraw(fd, raw)
+                    continue
+
+                # Evdev fd
+                try:
+                    raw = os.read(fd, EVENT_SIZE * 16)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError as e:
+                    if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                        continue
+                    # Device unplugged
+                    for k, v in list(self.ev_fds.items()):
+                        if v == fd:
+                            del self.ev_fds[k]
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    continue
+
+                for off in range(0, len(raw) - EVENT_SIZE + 1, EVENT_SIZE):
+                    _, _, ev_type, ev_code, ev_val = struct.unpack_from(EVENT_FMT, raw, off)
+                    if ev_type == EV_KEY and ev_val in (1, 2):  # press or autorepeat
+                        if ev_code in (KEY_UP, BTN_DPAD_UP, KEY_VOLUMEUP):
+                            self.queue.append(("UP", ""))
+                        elif ev_code in (KEY_DOWN, BTN_DPAD_DOWN, KEY_VOLUMEDOWN):
+                            self.queue.append(("DOWN", ""))
+                        elif ev_code in (KEY_LEFT, BTN_DPAD_LEFT):
+                            self.queue.append(("LEFT", ""))
+                        elif ev_code in (KEY_RIGHT, BTN_DPAD_RIGHT):
+                            self.queue.append(("RIGHT", ""))
+                        elif ev_code in (BTN_SOUTH, KEY_ENTER, KEY_KPENTER, KEY_POWER):
+                            self.queue.append(("CONFIRM", ""))
+                        elif ev_code in (BTN_EAST, KEY_ESC):
+                            self.queue.append(("BACK", ""))
+                        elif ev_code in (BTN_NORTH, KEY_BACKSPACE):
+                            self.queue.append(("BKSP", ""))
+                        elif ev_code in (BTN_WEST, BTN_TL, BTN_TR, KEY_TAB):
+                            self.queue.append(("SHIFT", ""))
+                        elif ev_code == BTN_START and ev_val == 1:
+                            self.queue.append(("START", ""))
+                        elif ev_code == BTN_SELECT and ev_val == 1:
+                            self.queue.append(("SELECT", ""))
+                    elif ev_type == EV_ABS:
+                        if ev_code in (ABS_HAT0X, ABS_HAT0Y):
+                            prev = self.hat_state.get((fd, ev_code), 0)
+                            self.hat_state[(fd, ev_code)] = ev_val
+                            if ev_val != prev and ev_val != 0:
+                                if ev_code == ABS_HAT0X:
+                                    self.queue.append(("LEFT" if ev_val < 0 else "RIGHT", ""))
+                                else:
+                                    self.queue.append(("UP" if ev_val < 0 else "DOWN", ""))
+                        elif ev_code in (ABS_X, ABS_Y) and (fd, ev_code) in self.abs_ranges:
+                            mn, mx = self.abs_ranges[(fd, ev_code)]
+                            mid = (mn + mx) / 2.0
+                            half = (mx - mn) / 2.0
+                            norm = (ev_val - mid) / half if half > 0 else 0.0
+                            state = -1 if norm < -0.6 else (1 if norm > 0.6 else 0)
+                            prev = self.stick_state.get((fd, ev_code), 0)
+                            self.stick_state[(fd, ev_code)] = state
+                            if state != prev and state != 0:
+                                if ev_code == ABS_X:
+                                    self.queue.append(("LEFT" if state < 0 else "RIGHT", ""))
+                                else:
+                                    self.queue.append(("UP" if state < 0 else "DOWN", ""))
+
+            if self.queue:
+                return self.queue.popleft()
+
+            if time.monotonic() >= deadline:
+                return ("NONE", "")
 
 
 def is_online() -> bool:
-    r = subprocess.run(
-        ["getent", "hosts", "repo.steampowered.com"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return r.returncode == 0
+    try:
+        r = subprocess.run(
+            ["getent", "hosts", "repo.steampowered.com"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+class OnlineMonitor:
+    """Checks DNS reachability in a background thread so UI input never blocks."""
+
+    def __init__(self, interval: float = 2.5):
+        self.online = False
+        self._stop = threading.Event()
+        self._interval = interval
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            if is_online():
+                self.online = True
+                return
+            self._stop.wait(self._interval)
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 def scan_wifi() -> list[dict]:
     """Returns list of {ssid, signal, security, in_use} sorted by signal desc."""
-    subprocess.run(
-        ["nmcli", "device", "wifi", "rescan"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=5,
-    )
+    try:
+        subprocess.run(
+            ["nmcli", "device", "wifi", "rescan"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except Exception:
+        pass
     try:
         out = subprocess.check_output(
             ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"],
@@ -318,10 +507,28 @@ def signal_bars(sig: int) -> str:
     return "[=   ]"
 
 
-def write_screen(out_fd: int, lines: list[str]) -> None:
-    buf = "\033[2J\033[H\033[?25l" + "\r\n".join(lines) + "\r\n"
+_LAST_SCREEN: list[str] | None = None
+
+
+def write_screen(out_fd: int, lines: list[str], force: bool = False) -> None:
+    global _LAST_SCREEN
+    if not force and lines == _LAST_SCREEN:
+        return
+    # Only erase the whole terminal on the very first draw; subsequent updates
+    # overwrite in-place from home with per-line clear (\033[K) and trailing
+    # clear-to-end (\033[J) so fbcon deferred-IO never catches a blanked screen.
+    prefix = "\033[2J\033[H\033[?25l" if (_LAST_SCREEN is None or force) else "\033[H\033[?25l"
+    body = "".join(f"{line}\033[K\r\n" for line in lines) + "\033[J"
+    buf = prefix + body
     try:
-        os.write(out_fd, buf.encode("utf-8", errors="replace"))
+        data = buf.encode("utf-8", errors="replace")
+        mv = memoryview(data)
+        while mv:
+            written = os.write(out_fd, mv)
+            if written <= 0:
+                break
+            mv = mv[written:]
+        _LAST_SCREEN = list(lines)
     except OSError:
         pass
 
@@ -339,7 +546,14 @@ def apply_wifi(out_fd: int, ssid: str, psk: str) -> tuple[bool, str]:
             "  Associating and waiting for internet...",
         ],
     )
-    cmd = ["/usr/bin/pocknix-wifi-import", "--apply", ssid, psk, "US"]
+    country = ""
+    try:
+        with open("/etc/iwd/main.conf", "r", encoding="utf-8", errors="ignore") as f:
+            if "Country=" not in f.read():
+                country = "US"
+    except OSError:
+        country = "US"
+    cmd = ["/usr/bin/pocknix-wifi-import", "--apply", ssid, psk] + ([country] if country else [])
     if os.geteuid() != 0:
         cmd = ["pkexec"] + cmd
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -368,7 +582,13 @@ def apply_wifi(out_fd: int, ssid: str, psk: str) -> tuple[bool, str]:
     return (False, "Timed out waiting for internet connection (check password)")
 
 
-def run_osk(out_fd: int, poller: InputPoller, ssid: str, initial_psk: str = "") -> str | None:
+def run_osk(
+    out_fd: int,
+    poller: InputPoller,
+    online_mon: OnlineMonitor,
+    ssid: str,
+    initial_psk: str = "",
+) -> str | None:
     psk = initial_psk
     layer = 0
     row = 1
@@ -377,6 +597,8 @@ def run_osk(out_fd: int, poller: InputPoller, ssid: str, initial_psk: str = "") 
     err_msg = ""
 
     while True:
+        if online_mon.online:
+            return None
         grid = OSK_LAYERS[layer]
         masked = psk if show_pw else ("*" * len(psk))
         layer_name = ["abc", "ABC", "Sym"][layer]
@@ -418,7 +640,7 @@ def run_osk(out_fd: int, poller: InputPoller, ssid: str, initial_psk: str = "") 
 
         action, ch = poller.poll_action(0.3)
         if action == "NONE":
-            if is_online():
+            if online_mon.online:
                 return None
             continue
 
@@ -514,8 +736,8 @@ def main() -> int:
 
     try:
         if os.access(tty_path, os.R_OK | os.W_OK):
-            out_fd = os.open(tty_path, os.O_RDWR | os.O_NOCTTY)
-            in_fd = out_fd
+            out_fd = os.open(tty_path, os.O_WRONLY | os.O_NOCTTY)
+            in_fd = os.open(tty_path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
         elif sys.stdin.isatty():
             in_fd = sys.stdin.fileno()
     except OSError:
@@ -529,6 +751,7 @@ def main() -> int:
             old_term = None
 
     poller = InputPoller(in_fd)
+    online_mon = OnlineMonitor()
     try:
         write_screen(
             out_fd,
@@ -539,13 +762,14 @@ def main() -> int:
                 "",
                 "  Scanning for nearby Wi-Fi networks...",
             ],
+            force=True,
         )
         networks = scan_wifi()
         cursor = 0
         status_msg = ""
 
         while True:
-            if is_online():
+            if online_mon.online:
                 return 0
 
             items = list(networks[:10])
@@ -586,7 +810,7 @@ def main() -> int:
                     lines.append(f"  {prefix}{row_txt}")
 
             lines.append("")
-            lines.append("  D-Pad / Vol: Move   [A] / Power: Select   [Start]: Rescan")
+            lines.append("  D-Pad / Vol: Move   [A] / Enter: Select   [Start]: Rescan")
             lines.append("  (Tip: you can also put wifi.txt on the SD card's boot partition)")
 
             write_screen(out_fd, lines)
@@ -599,15 +823,31 @@ def main() -> int:
             elif action == "DOWN":
                 cursor = (cursor + 1) % len(items)
             elif action == "START":
-                status_msg = "Rescanning Wi-Fi networks..."
-                write_screen(out_fd, lines)
+                write_screen(
+                    out_fd,
+                    [
+                        "",
+                        "  HOLODOR — First Boot Wi-Fi Setup",
+                        "  ================================",
+                        "",
+                        "  Rescanning Wi-Fi networks...",
+                    ],
+                )
                 networks = scan_wifi()
                 status_msg = f"Found {len(networks)} network(s)."
-            elif action == "CONFIRM":
+            elif action in ("CONFIRM", "BACK"):
                 chosen = items[cursor]
                 if chosen.get("action") == "rescan":
-                    status_msg = "Rescanning Wi-Fi networks..."
-                    write_screen(out_fd, lines)
+                    write_screen(
+                        out_fd,
+                        [
+                            "",
+                            "  HOLODOR — First Boot Wi-Fi Setup",
+                            "  ================================",
+                            "",
+                            "  Rescanning Wi-Fi networks...",
+                        ],
+                    )
                     networks = scan_wifi()
                     status_msg = f"Found {len(networks)} network(s)."
                 elif chosen.get("action") == "import":
@@ -626,10 +866,11 @@ def main() -> int:
                         return 0
                     status_msg = err
                 else:
-                    res = run_osk(out_fd, poller, chosen["ssid"])
-                    if res is not None or is_online():
+                    res = run_osk(out_fd, poller, online_mon, chosen["ssid"])
+                    if res is not None or online_mon.online or is_online():
                         return 0
     finally:
+        online_mon.stop()
         poller.close()
         if old_term is not None and in_fd is not None:
             try:
@@ -643,6 +884,11 @@ def main() -> int:
         if out_fd not in (0, 1, 2):
             try:
                 os.close(out_fd)
+            except OSError:
+                pass
+        if in_fd is not None and in_fd not in (0, 1, 2, out_fd):
+            try:
+                os.close(in_fd)
             except OSError:
                 pass
 

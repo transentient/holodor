@@ -26,19 +26,24 @@ fi
 cd "${OPENABL_DIR}"
 if ! git diff --quiet || ! git diff --cached --quiet; then
   echo "==> OpenABL tree already has local modifications; keeping current working tree"
+elif git merge-base --is-ancestor "${OPENABL_TAG}" HEAD 2>/dev/null && [ "$(git rev-parse HEAD)" != "$(git rev-parse "${OPENABL_TAG}")" ]; then
+  echo "==> OpenABL tree is on patched commit $(git rev-parse --short HEAD); keeping HEAD"
 else
   git checkout -f "${OPENABL_TAG}"
   git apply "${PATCH_FILE}"
 fi
 
-if [ -f "${REPO_ROOT}/assets/ssalmon/HolodorSplashArt.h" ]; then
-  cp -f "${REPO_ROOT}/assets/ssalmon/HolodorSplashArt.h" "${OPENABL_DIR}/Menu/HolodorSplashArt.h"
+rm -f "${OPENABL_DIR}/Menu/HolodorSplashArt.h" "${OPENABL_DIR}/View/HolodorWordmarkArt.h"
+if [ -f "${REPO_ROOT}/assets/ssalmon/OpenAblSplashArt.h" ]; then
+  cp -f "${REPO_ROOT}/assets/ssalmon/OpenAblSplashArt.h" "${OPENABL_DIR}/Menu/OpenAblSplashArt.h"
 fi
-if [ -f "${REPO_ROOT}/assets/ssalmon/HolodorWordmarkArt.h" ]; then
-  cp -f "${REPO_ROOT}/assets/ssalmon/HolodorWordmarkArt.h" "${OPENABL_DIR}/View/HolodorWordmarkArt.h"
+if [ -f "${REPO_ROOT}/assets/ssalmon/OpenAblWordmarkArt.h" ]; then
+  cp -f "${REPO_ROOT}/assets/ssalmon/OpenAblWordmarkArt.h" "${OPENABL_DIR}/View/OpenAblWordmarkArt.h"
 fi
 
 ./build.sh "${SOCS[@]}"
+
+git -C "${OPENABL_DIR}" diff "${OPENABL_TAG}" > "${PATCH_FILE}"
 
 for soc in "${SOCS[@]}"; do
   upper="$(echo "${soc}" | tr '[:lower:]' '[:upper:]')"
@@ -47,6 +52,7 @@ for soc in "${SOCS[@]}"; do
   if [ -f "${elf}" ] && [ -d "${pkg_dir}" ]; then
     cp -f "${elf}" "${pkg_dir}/abl_signed-${upper}.elf"
     cp -f "${elf}.sha256" "${pkg_dir}/abl_signed-${upper}.elf.sha256"
+    cp -f "${PATCH_FILE}" "${pkg_dir}/holodor-openabl-v1.1.patch"
     echo "==> Updated ${pkg_dir}/abl_signed-${upper}.elf ($(cut -d' ' -f1 "${elf}.sha256"))"
   fi
 done

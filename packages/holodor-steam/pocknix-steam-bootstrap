@@ -314,15 +314,24 @@ env LD_LIBRARY_PATH="${CLIENT_DIR}:${STAGING}/lib/aarch64-linux-gnu" \
 kill "${HEARTBEAT_PID}" 2>/dev/null || true
 wait "${HEARTBEAT_PID}" 2>/dev/null || true
 
+# Ensure no lingering headless steam/steamwebhelper/pressure-vessel children survive xvfb-run.
+_boot_uid="$(id -u)"
+pkill -u "${_boot_uid}" -KILL -x steam 2>/dev/null || true
+pkill -u "${_boot_uid}" -KILL -f 'steamwebhelper|steam-runtime-launcher|reaper' 2>/dev/null || true
+
 [ -f "${STAGING}/package/${STEAM_ARM_MANIFEST_NAME}.installed" ] && [ -f "${CLIENT_DIR}/steamui.so" ] \
   || fail "Steam's installer did not complete" "(no .installed manifest — network drop mid-update?)"
 
-# 6. Strip per-session cruft + registry.vdf (same list as the bake) so the real Steam
-#    OOBE still runs on first launch, then move into place ATOMICALLY.
+# 6. Strip per-session cruft + .crash markers + sockets/FIFOs + registry.vdf (same list as the
+#    build-image.sh bake) so the real Steam OOBE starts immediately without a forced crash-recovery
+#    file verification pass, then move into place ATOMICALLY.
 rm -rf "${STAGING}/logs" "${STAGING}/appcache/httpcache" "${STAGING}/appcache/cefdata" \
        "${STAGING}/config/htmlcache"
-rm -f  "${STAGING}"/ssfn* "${STAGING}/registry.vdf" \
-       "${STEAM_DOT}/registry.vdf" "${STEAM_DOT}/steam.pid" "${STEAM_DOT}/steam.token"
+rm -f  "${STAGING}"/ssfn* "${STAGING}/registry.vdf" "${STAGING}"/*.pid "${STAGING}"/*.token \
+       "${STAGING}"/*.crash "${STAGING}"/.crash \
+       "${STEAM_DOT}/registry.vdf" "${STEAM_DOT}"/*.pid "${STEAM_DOT}"/*.token \
+       "${STEAM_DOT}"/*.crash "${STEAM_DOT}"/.crash "${STEAM_DOT}/steam.pipe"
+find "${STAGING}" "${STEAM_DOT}" \( -type s -o -type p -o -name '*.log' -o -name '*.pid' -o -name '*.crash' \) -delete 2>/dev/null || true
 
 # Never destroy user data: a Steam dir that exists here has no client binary (the done
 # check up top) but could still hold a library/config from a broken past install.
@@ -331,6 +340,7 @@ if [ -e "${STEAM}" ]; then
   echo "[warn] existing incomplete ${STEAM} moved aside"
 fi
 mv "${STAGING}" "${STEAM}"
+mkdir -p "${STEAM}/logs"
 steam_symlinks "../.local/share/Steam"
 
 ui "Steam is installed — starting..."

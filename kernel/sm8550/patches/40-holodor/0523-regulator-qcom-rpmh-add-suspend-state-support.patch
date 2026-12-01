@@ -80,7 +80,7 @@ unenabled/disabled rails:
  static int rpmh_regulator_set_enable_state(struct regulator_dev *rdev,
  					bool enable)
  {
-@@ -278,10 +294,24 @@
+@@ -278,10 +294,25 @@
  			return ret;
  	}
  
@@ -92,7 +92,9 @@ unenabled/disabled rails:
 +			return ret;
 +	}
 +
- 	ret = rpmh_regulator_send_request(vreg, &cmd, enable);
+-	ret = rpmh_regulator_send_request(vreg, &cmd, enable);
++	ret = rpmh_regulator_send_request(vreg, &cmd,
++					  enable || system_state > SYSTEM_RUNNING);
  	if (!ret)
  		vreg->enabled = enable;
  
@@ -331,22 +333,28 @@ unenabled/disabled rails:
  };
  
  /**
-@@ -512,6 +727,18 @@
- 	if (!init_data)
- 		return -ENOMEM;
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -1137,8 +1137,22 @@
+ };
+ MODULE_DEVICE_TABLE(of, rpmh_drv_match);
  
-+	/*
-+	 * Default VRM rails to LPM (REGULATOR_MODE_IDLE) in SLEEP_TCS when
-+	 * enabled across s2idle unless overridden by DT regulator-state-mem.
-+	 */
-+	if (rpmh_data->hw_data->regulator_type == VRM &&
-+	    rpmh_data->hw_data->pmic_mode_map[REGULATOR_MODE_IDLE] >= 0 &&
-+	    init_data->constraints.state_mem.mode == REGULATOR_MODE_INVALID &&
-+	    init_data->constraints.state_mem.enabled != DISABLE_IN_SUSPEND) {
-+		init_data->constraints.state_mem.enabled = ENABLE_IN_SUSPEND;
-+		init_data->constraints.state_mem.mode = REGULATOR_MODE_IDLE;
-+	}
++static void rpmh_rsc_shutdown(struct platform_device *pdev)
++{
++	struct rsc_drv *drv = platform_get_drvdata(pdev);
 +
- 	if (rpmh_data->hw_data->regulator_type == XOB &&
- 	    init_data->constraints.min_uV &&
- 	    init_data->constraints.min_uV == init_data->constraints.max_uV) {
++	if (!drv)
++		return;
++
++	if (pdev->dev.pm_domain)
++		dev_pm_genpd_remove_notifier(&pdev->dev);
++
++	rpmh_rsc_invalidate(drv);
++}
++
+ static struct platform_driver rpmh_driver = {
+ 	.probe = rpmh_rsc_probe,
++	.shutdown = rpmh_rsc_shutdown,
+ 	.driver = {
+ 		  .name = "rpmh",
+ 		  .of_match_table = rpmh_drv_match,

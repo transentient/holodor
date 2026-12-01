@@ -45,7 +45,7 @@ source "$(dirname "$0")/lib.sh"
 # binaries). Run once per SoC: `make publish DEVICE=<target of that soc>`.
 LOCALREPO="${LOCALREPO_DIR}"
 STAGING="${BUILD_DIR}/publish/${SOC}"
-REPO_DB="pocknix.db.tar.gz"
+REPO_DB="holodor.db.tar.gz"
 GH_REPO="${POCKNIX_REPO_GH_REPO:-}"
 RCLONE_DEST="${POCKNIX_REPO_RCLONE_REMOTE:+${POCKNIX_REPO_RCLONE_REMOTE}/${SOC}}"
 unsigned=0 serve=0 upload=1
@@ -103,19 +103,28 @@ if [ "${unsigned}" -eq 0 ]; then
   log "rebuilding signed repo database"
   ( cd "${STAGING}" && repo-add --sign --key "${POCKNIX_REPO_GPG_KEY}" -q "${REPO_DB}" "${staged[@]}" ) \
     || die "repo-add --sign failed (is repo-add installed?)"
+  # Maintain legacy pocknix.db / pocknix.files copies so existing installs with [pocknix]
+  # in /etc/pacman.conf can run `pacman -Syu` and migrate to [holodor] without a 404.
+  cp -f "${STAGING}/holodor.db.tar.gz" "${STAGING}/pocknix.db"
+  cp -f "${STAGING}/holodor.db.tar.gz.sig" "${STAGING}/pocknix.db.sig"
+  cp -f "${STAGING}/holodor.files.tar.gz" "${STAGING}/pocknix.files"
+  cp -f "${STAGING}/holodor.files.tar.gz.sig" "${STAGING}/pocknix.files.sig"
   # export the public key next to the repo so devices can fetch + lsign it
-  gpg --export --armor "${POCKNIX_REPO_GPG_KEY}" > "${STAGING}/pocknix-repo.gpg"
-  ok "signed: ${#staged[@]} packages + ${REPO_DB} + pocknix-repo.gpg"
+  gpg --export --armor "${POCKNIX_REPO_GPG_KEY}" > "${STAGING}/holodor-repo.gpg"
+  cp -f "${STAGING}/holodor-repo.gpg" "${STAGING}/pocknix-repo.gpg"
+  ok "signed: ${#staged[@]} packages + ${REPO_DB} (+ pocknix.db compat) + holodor-repo.gpg"
 else
   warn "publishing UNSIGNED (LAN testing only — device stanza needs SigLevel = Optional TrustAll)"
   ( cd "${STAGING}" && repo-add -q "${REPO_DB}" "${staged[@]}" ) || die "repo-add failed"
+  cp -f "${STAGING}/holodor.db.tar.gz" "${STAGING}/pocknix.db"
+  cp -f "${STAGING}/holodor.files.tar.gz" "${STAGING}/pocknix.files"
 fi
 
 # --- upload ---------------------------------------------------------------------------
 # db/files are symlinks from repo-add; the uploaded/served artifact must be the content
-# under the SYMLINK'S name (pocknix.db is what pacman fetches).
-db_files=("${STAGING}/pocknix.db" "${STAGING}/pocknix.files")
-[ "${unsigned}" -eq 0 ] && db_files+=("${STAGING}/pocknix.db.sig" "${STAGING}/pocknix.files.sig" "${STAGING}/pocknix-repo.gpg")
+# under the SYMLINK'S name (holodor.db / pocknix.db is what pacman fetches).
+db_files=("${STAGING}/holodor.db" "${STAGING}/holodor.files" "${STAGING}/pocknix.db" "${STAGING}/pocknix.files")
+[ "${unsigned}" -eq 0 ] && db_files+=("${STAGING}/holodor.db.sig" "${STAGING}/holodor.files.sig" "${STAGING}/holodor-repo.gpg" "${STAGING}/pocknix.db.sig" "${STAGING}/pocknix.files.sig" "${STAGING}/pocknix-repo.gpg")
 
 if [ "${upload}" -eq 0 ]; then
   warn "--no-upload: staging tree ready in ${STAGING}, nothing uploaded"
@@ -125,21 +134,36 @@ elif [ -n "${GH_REPO}" ]; then
     || die "release tag '${SOC}' not found in ${GH_REPO} — create it once:
   gh release create ${SOC} -R ${GH_REPO} --title 'Holodor pacman repo (${SOC})' \\
     --notes 'pacman OTA channel — fetched by pacman, not for manual download' --latest=false"
-  mapfile -t remote < <(gh release view "${SOC}" -R "${GH_REPO}" --json assets -q '.assets[].name')
-  have() { local n; for n in "${remote[@]}"; do [ "$n" = "$1" ] && return 0; done; return 1; }
+  remote=()
+  declare -A remote_have=() remote_digest=()
+  while read -r rname rdig; do
+    [ -n "${rname}" ] || continue
+    remote+=("${rname}")
+    remote_have["${rname}"]=1
+    remote_digest["${rname}"]="${rdig:-}"
+  done < <(gh release view "${SOC}" -R "${GH_REPO}" --json assets -q '.assets[] | "\(.name) \(.digest // "")"')
+  have() { [ -n "${remote_have[$1]:-}" ]; }
   # 1) packages + sigs first; existing package assets are SKIPPED (same-name = same
   #    bytes by discipline; a changed package must be a new pkgrel/filename)
   up=0
   for f in "${STAGING}"/*.pkg.tar.*; do
-    have "$(basename "$f")" && continue
-    log "uploading $(basename "$f")"
+    basef="$(basename "$f")"
+    if have "${basef}"; then
+      if [[ "${basef}" != *.sig ]] && [[ "${remote_digest[${basef}]:-}" == sha256:* ]]; then
+        lsha="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+        [ "${lsha}" = "${remote_digest[${basef}]}" ] \
+          || die "remote ${basef} already exists with ${remote_digest[${basef}]} != local ${lsha} — bump pkgrel (or restore canonical published artifact)"
+      fi
+      continue
+    fi
+    log "uploading ${basef}"
     gh release upload "${SOC}" "$f" -R "${GH_REPO}" || die "upload failed: $f"
     up=$((up+1))
   done
   # 2) prune remote package assets that no longer exist locally
   for n in "${remote[@]}"; do
     case "$n" in
-      pocknix.db*|pocknix.files*|pocknix-repo.gpg) continue ;;
+      holodor.db*|holodor.files*|holodor-repo.gpg|pocknix.db*|pocknix.files*|pocknix-repo.gpg) continue ;;
     esac
     if [ ! -e "${STAGING}/${n}" ]; then
       log "deleting remote stale ${n}"
@@ -153,7 +177,8 @@ elif [ -n "${RCLONE_DEST}" ]; then
   need_tool rclone
   log "syncing -> ${RCLONE_DEST}"
   rclone copy --include '*.pkg.tar.*' --exclude '*.old*' "${STAGING}" "${RCLONE_DEST}"
-  rclone copy -L --include 'pocknix.db*' --include 'pocknix.files*' --include 'pocknix-repo.gpg' \
+  rclone copy -L --include 'holodor.db*' --include 'holodor.files*' --include 'holodor-repo.gpg' \
+    --include 'pocknix.db*' --include 'pocknix.files*' --include 'pocknix-repo.gpg' \
     --exclude '*.old*' "${STAGING}" "${RCLONE_DEST}"
   rclone sync -L --exclude '*.old*' "${STAGING}" "${RCLONE_DEST}"
   ok "published to ${RCLONE_DEST}"
@@ -167,6 +192,6 @@ if [ "${serve}" -eq 1 ]; then
   # serve the PARENT dir: shipped stanzas point at <base>/<soc>, so the URL path
   # must include the SoC segment (build the test image with POCKNIX_REPO_URL=http://<host>:8000)
   log "serving ${BUILD_DIR}/publish on http://${ip:-<this-host>}:8000 (Ctrl-C to stop)"
-  log "device stanza:  [pocknix]  Server = http://${ip:-<host>}:8000/${SOC}"
+  log "device stanza:  [holodor]  Server = http://${ip:-<host>}:8000/${SOC}"
   python3 -m http.server 8000 -d "${BUILD_DIR}/publish"
 fi

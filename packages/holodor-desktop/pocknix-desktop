@@ -41,6 +41,20 @@ done
 SCALE="${POCKNIX_DESKTOP_SCALE:-1.5}"        # 1.5 = 1280x720 logical (Deck-sized). 2.0 (960x540) looked good but
                                              # kdialog windows + tablet-mode padding overflowed it (Cliff, 09-18)
 OUTPUT="${POCKNIX_DESKTOP_OUTPUT:-DSI-1}"    # kwin matches a stored entry by connectorName when there is no EDID
+ROTATE="${POCKNIX_DESKTOP_ROTATE:-left}"
+case "${ROTATE}" in
+  left)     WANT_TRANSFORM="Rotated90" ;;
+  right)    WANT_TRANSFORM="Rotated270" ;;
+  inverted) WANT_TRANSFORM="Rotated180" ;;
+  *)        WANT_TRANSFORM="Normal" ;;
+esac
+MODE_W="${POCKNIX_PANEL_W:-1080}"
+MODE_H="${POCKNIX_PANEL_H:-1920}"
+if [ "${POCKNIX_GAMESCOPE_REFRESH_DEFAULT_LOWEST:-0}" = "1" ]; then
+  MODE_HZ_MHZ=60000
+else
+  MODE_HZ_MHZ="$(( ${POCKNIX_PANEL_REFRESH:-60} * 1000 ))"
+fi
 CFG="${XDG_CONFIG_HOME:-${HOME}/.config}"
 if [ ! -s "${CFG}/kwinoutputconfig.json" ]; then
   mkdir -p "${CFG}"
@@ -50,7 +64,13 @@ if [ ! -s "${CFG}/kwinoutputconfig.json" ]; then
         "data": [
             {
                 "connectorName": "${OUTPUT}",
-                "scale": ${SCALE}
+                "mode": {
+                    "height": ${MODE_H},
+                    "refreshRate": ${MODE_HZ_MHZ},
+                    "width": ${MODE_W}
+                },
+                "scale": ${SCALE},
+                "transform": "${WANT_TRANSFORM}"
             }
         ],
         "name": "outputs"

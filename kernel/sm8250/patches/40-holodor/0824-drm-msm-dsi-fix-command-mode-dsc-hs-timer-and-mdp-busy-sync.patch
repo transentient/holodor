@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Holodor Project <dev@holodor.org>
+Date: Sun, 8 Nov 2026 19:10:00 +0900
+Subject: [PATCH] drm/msm/dsi: fix command-mode DSC HS timer, MDP busy sync,
+ and OPP vote
+
+Fix multiple bugs in the MSM DSI6G host driver affecting 120Hz Command Mode
+DSC panels (such as Visionox VTDR6130 on Retroid Pocket 5 / Flip 2 / Pocket 6):
+1. Program REG_DSI_HS_TIMER_CTRL with TIMER_RESOLUTION(4) | HS_TX_TO(0xffff)
+   (~14.86 ms at 70.56 MHz byte_clk) instead of leaving the hardware reset
+   default of 0x0000ffff (0.928 ms), which expired 1/8th of the way through
+   every 7.35 ms 120Hz DSC frame.
+2. Wait for in-flight Command Mode MDP frames (DSI_STATUS0_CMD_MODE_MDP_BUSY |
+   DSI_STATUS0_DSI_BUSY) to complete before reconfiguring REG_DSI_CMD_DMA_CTRL
+   or triggering a DMA command packet in msm_dsi_host_xfer_prepare() and
+   dsi_cmd_dma_tx(), and avoid redundantly rewriting REG_DSI_CTRL when
+   DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE are already set.
+3. Only drop the dev_pm_opp_set_rate(dev, 0) performance state vote in
+   dsi_link_clk_disable_6g() when powering off the DSI host (!msm_host->power_on),
+   not after every runtime DCS command transfer.
+4. Mask out RW1C interrupt status bits (0xaaaaaaaa) in dsi_intr_ctrl(), do not
+   leave DSI_IRQ_MASK_CMD_MDP_DONE enabled 24/7, and clear level-latched error
+   bits in REG_DSI_TIMEOUT_STATUS and REG_DSI_DLN0_PHY_ERR.
+---
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -549,8 +549,9 @@
+ 
+ void dsi_link_clk_disable_6g(struct msm_dsi_host *msm_host)
+ {
+-	/* Drop the performance state vote */
+-	dev_pm_opp_set_rate(&msm_host->pdev->dev, 0);
++	/* Drop the performance state vote only when powering off the DSI host */
++	if (!msm_host->power_on)
++		dev_pm_opp_set_rate(&msm_host->pdev->dev, 0);
+ 	clk_disable_unprepare(msm_host->esc_clk);
+ 	clk_disable_unprepare(msm_host->pixel_clk);
+ 	clk_disable_unprepare(msm_host->byte_intf_clk);
+@@ -732,6 +733,7 @@
+ 
+ 	spin_lock_irqsave(&msm_host->intr_lock, flags);
+ 	intr = dsi_read(msm_host, REG_DSI_INTR_CTRL);
++	intr &= 0xaaaaaaaa;
+ 
+ 	if (enable)
+ 		intr |= mask;
+@@ -890,6 +892,10 @@
+ 		data |= DSI_EOT_PACKET_CTRL_TX_EOT_APPEND;
+ 	dsi_write(msm_host, REG_DSI_EOT_PACKET_CTRL, data);
+ 
++	dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL,
++		  DSI_HS_TIMER_CTRL_TIMER_RESOLUTION(4) |
++		  DSI_HS_TIMER_CTRL_HS_TX_TO(0xffff));
++
+ 	/* allow only ack-err-status to generate interrupt */
+ 	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x13ff3fe0);
+ 
+@@ -1171,7 +1177,6 @@
+ 			dsi_ctrl |= DSI_CTRL_VID_MODE_EN;
+ 		} else {		/* command mode */
+ 			dsi_ctrl |= DSI_CTRL_CMD_MODE_EN;
+-			dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_MDP_DONE, 1);
+ 		}
+ 		dsi_ctrl |= DSI_CTRL_ENABLE;
+ 	}
+@@ -1235,6 +1240,46 @@
+ 	}
+ }
+ 
++static void dsi_wait4cmd_mdp_busy(struct msm_dsi_host *msm_host)
++{
++	unsigned long ret;
++	u32 data;
++	int spin;
++
++	if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
++		return;
++
++	if (!msm_host->power_on || !msm_host->enabled)
++		return;
++
++	data = dsi_read(msm_host, REG_DSI_STATUS0);
++	if (!(data & (DSI_STATUS0_CMD_MODE_MDP_BUSY | DSI_STATUS0_DSI_BUSY)))
++		return;
++
++	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_MDP_DONE, 1);
++	reinit_completion(&msm_host->video_comp);
++
++	data = dsi_read(msm_host, REG_DSI_STATUS0);
++	if (data & DSI_STATUS0_CMD_MODE_MDP_BUSY) {
++		ret = wait_for_completion_timeout(&msm_host->video_comp,
++						  msecs_to_jiffies(35));
++		if (ret == 0)
++			DRM_DEV_DEBUG(&msm_host->pdev->dev,
++				      "wait for cmd mdp done timed out\n");
++	}
++
++	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_MDP_DONE, 0);
++
++	for (spin = 0; spin < 200; spin++) {
++		data = dsi_read(msm_host, REG_DSI_STATUS0);
++		if (!(data & (DSI_STATUS0_CMD_MODE_MDP_BUSY |
++			      DSI_STATUS0_DSI_BUSY)))
++			break;
++		udelay(10);
++	}
++	usleep_range(100, 200);
++}
++
+ int dsi_tx_buf_alloc_6g(struct msm_dsi_host *msm_host, int size)
+ {
+ 	struct drm_device *dev = msm_host->dev;
+@@ -1451,6 +1496,7 @@
+ 	reinit_completion(&msm_host->dma_comp);
+ 
+ 	dsi_wait4video_eng_busy(msm_host);
++	dsi_wait4cmd_mdp_busy(msm_host);
+ 
+ 	triggered = msm_dsi_manager_cmd_xfer_trigger(
+ 						msm_host->id, dma_base, len);
+@@ -1601,6 +1647,7 @@
+ 
+ 	if (status) {
+ 		dsi_write(msm_host, REG_DSI_TIMEOUT_STATUS, status);
++		dsi_write(msm_host, REG_DSI_TIMEOUT_STATUS, 0);
+ 		msm_host->err_work_state |= DSI_ERR_STATE_TIMEOUT;
+ 	}
+ }
+@@ -1611,12 +1658,9 @@
+ 
+ 	status = dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR);
+ 
+-	if (status & (DSI_DLN0_PHY_ERR_DLN0_ERR_ESC |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_SYNC_ESC |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_CONTROL |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_CONTENTION_LP0 |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_CONTENTION_LP1)) {
++	if (status & 0x000fffff) {
+ 		dsi_write(msm_host, REG_DSI_DLN0_PHY_ERR, status);
++		dsi_write(msm_host, REG_DSI_DLN0_PHY_ERR, 0);
+ 		msm_host->err_work_state |= DSI_ERR_STATE_DLN0_PHY;
+ 	}
+ }
+@@ -1696,7 +1740,7 @@
+ 	if (isr & DSI_IRQ_ERROR)
+ 		dsi_error(msm_host);
+ 
+-	if (isr & DSI_IRQ_VIDEO_DONE)
++	if (isr & (DSI_IRQ_VIDEO_DONE | DSI_IRQ_CMD_MDP_DONE))
+ 		complete(&msm_host->video_comp);
+ 
+ 	if (isr & DSI_IRQ_CMD_DMA_DONE)
+@@ -2158,30 +2202,23 @@
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+-
+-	/* TODO: make sure dsi_cmd_mdp is idle.
+-	 * Since DSI6G v1.2.0, we can set DSI_TRIG_CTRL.BLOCK_DMA_WITHIN_FRAME
+-	 * to ask H/W to wait until cmd mdp is idle. S/W wait is not needed.
+-	 * How to handle the old versions? Wait for mdp cmd done?
+-	 */
++	u32 cmd_ctrl_bits = DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE;
+ 
+ 	/*
+ 	 * mdss interrupt is generated in mdp core clock domain
+ 	 * mdp clock need to be enabled to receive dsi interrupt
+ 	 */
+ 	pm_runtime_get_sync(&msm_host->pdev->dev);
++	if (!msm_host->power_on)
++		cfg_hnd->ops->link_clk_set_rate(msm_host);
++	cfg_hnd->ops->link_clk_enable(msm_host);
+ 
+ 	/*
+-	 * Skip link clock enable/set_rate when the display is already active.
+-	 * The link clocks are owned by host_power_on()/host_power_off() for
+-	 * the duration of the display session. Re-cycling them here while the
+-	 * MDP frame pipeline is running cuts the byte/pixel clock supply to
+-	 * the DSI serializer mid-frame, causing all-lane HS FIFO underflows.
++	 * Wait for any in-flight command-mode MDP frame transfer to finish
++	 * and enter the VBLANK idle window before reconfiguring CMD_DMA_CTRL
++	 * or triggering a DMA command packet.
+ 	 */
+-	if (!(msm_host->power_on && msm_host->enabled)) {
+-		cfg_hnd->ops->link_clk_set_rate(msm_host);
+-		cfg_hnd->ops->link_clk_enable(msm_host);
+-	}
++	dsi_wait4cmd_mdp_busy(msm_host);
+ 
+ 	/* TODO: vote for bus bandwidth */
+ 
+@@ -2189,10 +2226,9 @@
+ 		dsi_set_tx_power_mode(0, msm_host);
+ 
+ 	msm_host->dma_cmd_ctrl_restore = dsi_read(msm_host, REG_DSI_CTRL);
+-	dsi_write(msm_host, REG_DSI_CTRL,
+-		msm_host->dma_cmd_ctrl_restore |
+-		DSI_CTRL_CMD_MODE_EN |
+-		DSI_CTRL_ENABLE);
++	if ((msm_host->dma_cmd_ctrl_restore & cmd_ctrl_bits) != cmd_ctrl_bits)
++		dsi_write(msm_host, REG_DSI_CTRL,
++			  msm_host->dma_cmd_ctrl_restore | cmd_ctrl_bits);
+ 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 1);
+ 
+ 	return 0;
+@@ -2203,22 +2239,18 @@
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
++	u32 cmd_ctrl_bits = DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE;
+ 
+ 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 0);
+-	dsi_write(msm_host, REG_DSI_CTRL, msm_host->dma_cmd_ctrl_restore);
++	if ((msm_host->dma_cmd_ctrl_restore & cmd_ctrl_bits) != cmd_ctrl_bits)
++		dsi_write(msm_host, REG_DSI_CTRL, msm_host->dma_cmd_ctrl_restore);
+ 
+ 	if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
+ 		dsi_set_tx_power_mode(1, msm_host);
+ 
+ 	/* TODO: unvote for bus bandwidth */
+ 
+-	/*
+-	 * Only disable link clocks if the display was not already active when
+-	 * xfer_prepare() ran. Matches the conditional enable above.
+-	 */
+-	if (!(msm_host->power_on && msm_host->enabled))
+-		cfg_hnd->ops->link_clk_disable(msm_host);
+-
++	cfg_hnd->ops->link_clk_disable(msm_host);
+ 	pm_runtime_put(&msm_host->pdev->dev);
+ }
+ 
+@@ -2572,6 +2604,8 @@
+ 
+ 	pinctrl_pm_select_sleep_state(&msm_host->pdev->dev);
+ 
++	msm_host->power_on = false;
++
+ 	cfg_hnd->ops->link_clk_disable(msm_host);
+ 	pm_runtime_put(&msm_host->pdev->dev);
+ 
+@@ -2582,8 +2616,6 @@
+ 
+ 	DBG("-");
+ 
+-	msm_host->power_on = false;
+-
+ unlock_ret:
+ 	mutex_unlock(&msm_host->dev_mutex);
+ 	return 0;

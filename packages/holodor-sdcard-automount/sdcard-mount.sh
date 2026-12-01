@@ -35,13 +35,65 @@ DEVBASE=$2
 DEVICE="/dev/${DEVBASE}"
 
 # Never touch partitions of the disk we booted from: when the OS itself runs off an SD
-# card, the udev add events for the BOOT SD's own partitions land here too, and trying
-# to (re)mount the running root fails every boot as a failed transient unit. Same story
-# after an internal install (root on /dev/sda): a udev replay for sda* must not match.
-ROOT_DISK="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2>/dev/null | head -1)"
-if [[ -n "${ROOT_DISK}" && "${DEVBASE}" == "${ROOT_DISK}"* ]]; then
-    echo "ignoring ${DEVBASE}: partition of the boot disk (${ROOT_DISK})"
-    exit 0
+# card (kernel-mounted /dev/root without initramfs), `findmnt -no SOURCE /` reports
+# `/dev/root` where `lsblk -no PKNAME` is empty — resolve the backing disk via sysfs
+# MAJ:MIN as well so the live root/boot partitions are NEVER double-mounted under
+# /run/media/deck. Also ignore Holodor/Pocknix/Armada OS installer cards when running
+# from internal UFS so hot-plugging an installer SD card never mounts or dirties its
+# rootfs superblock.
+resolve_mount_disk()
+{
+    local mp="$1" src majmin sysp parent
+    src="$(findmnt -no SOURCE "$mp" 2>/dev/null | head -1)"
+    if [[ -n "$src" && -b "$src" ]]; then
+        parent="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)"
+        [[ -n "$parent" ]] && { echo "$parent"; return 0; }
+    fi
+    majmin="$(findmnt -no MAJ:MIN "$mp" 2>/dev/null | head -1 | tr -d ' ')"
+    if [[ -n "$majmin" && -e "/sys/dev/block/${majmin}" ]]; then
+        sysp="$(readlink -f "/sys/dev/block/${majmin}" 2>/dev/null)"
+        if [[ -f "${sysp}/partition" ]]; then
+            basename "$(dirname "$sysp")"
+            return 0
+        elif [[ -n "$sysp" ]]; then
+            basename "$sysp"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+for sys_mp in / /flash /boot; do
+    SYS_DISK="$(resolve_mount_disk "$sys_mp" || true)"
+    if [[ -n "${SYS_DISK}" && "${DEVBASE}" == "${SYS_DISK}"* ]]; then
+        echo "ignoring ${DEVBASE}: partition of active system disk (${SYS_DISK} backing ${sys_mp})"
+        exit 0
+    fi
+done
+
+if [[ "${ACTION}" == "add" ]]; then
+    PART_UUID="$(blkid -s PARTUUID -o value "${DEVICE}" 2>/dev/null || true)"
+    FS_LABEL="$(blkid -s LABEL -o value "${DEVICE}" 2>/dev/null || true)"
+    case "${PART_UUID,,}" in
+        706f636b-6e69-7830-*)
+            echo "ignoring ${DEVBASE}: Holodor OS SD image partition (${PART_UUID})"
+            exit 0
+            ;;
+    esac
+    case "${FS_LABEL}" in
+        HOLODOR_ROOT|POCKNIX_ROOT|ARMADA_ROOT)
+            echo "ignoring ${DEVBASE}: OS rootfs partition (${FS_LABEL})"
+            exit 0
+            ;;
+    esac
+    # If a sibling partition on the same mmcblk card is an OS rootfs, skip its companion boot FAT too.
+    CARD_DISK="${DEVBASE%p[0-9]*}"
+    if [[ -n "${CARD_DISK}" && "${CARD_DISK}" != "${DEVBASE}" ]]; then
+        if lsblk -nro LABEL,PARTUUID "/dev/${CARD_DISK}" 2>/dev/null | grep -qiE '(^| )(HOLODOR_ROOT|POCKNIX_ROOT|ARMADA_ROOT|706f636b-6e69-7830-)'; then
+            echo "ignoring ${DEVBASE}: companion partition on OS installer SD card (/dev/${CARD_DISK})"
+            exit 0
+        fi
+    fi
 fi
 
 # The Steam session user (pocknix: deck = 1001; NOT Valve's 1000 = alarm here).
@@ -174,7 +226,7 @@ do_unmount()
     if [[ -z ${MOUNT_POINT} ]]; then
         echo "Warning: ${DEVICE} is not mounted"
     else
-        /bin/umount -l -- "${DEVICE}"
+        /bin/umount -- "${DEVICE}" 2>/dev/null || /bin/umount -l -- "${DEVICE}"
         echo "**** Unmounted ${DEVICE}"
     fi
 

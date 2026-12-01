@@ -19,8 +19,9 @@ changeable with gamescopectl) runs the panel at its lowest rate
 when no app target is set (Steam UI, uncapped games); a target that divides
 a higher rate still switches up.
 ---
---- a/src/Backends/DRMBackend.cpp
-+++ b/src/Backends/DRMBackend.cpp
+diff -uNr a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
+--- a/src/Backends/DRMBackend.cpp	2026-11-22 11:09:14.987940294 +0900
++++ b/src/Backends/DRMBackend.cpp	2026-11-22 11:09:15.008940606 +0900
 @@ -506,6 +506,7 @@
  
  	private:
@@ -29,7 +30,30 @@ a higher rate still switches up.
  
  
  		CDRMBackend *m_pBackend = nullptr;
-@@ -2313,14 +2314,42 @@
+@@ -1156,9 +1157,20 @@
+ 	s_ExternalBroadcastRGBMode = GAMESCOPE_BROADCAST_RGB_MODE_AUTOMATIC;
+ 
+ 	const drmModeModeInfo *mode = nullptr;
+-	if ( drm->preferred_width != 0 || drm->preferred_height != 0 || drm->preferred_refresh != 0 )
++	if ( best->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL )
+ 	{
+-		mode = find_mode(best->GetModeConnector(), drm->preferred_width, drm->preferred_height, gamescope::ConvertmHzToHz( drm->preferred_refresh ));
++		extern gamescope::ConVar<bool> cv_dynamic_refresh_default_lowest;
++		uint32_t uTargetRefresh = gamescope::ConvertmHzToHz( drm->preferred_refresh );
++		if ( uTargetRefresh == 0 && cv_dynamic_refresh_default_lowest )
++		{
++			auto rates = best->GetValidDynamicRefreshRates();
++			if ( !rates.empty() )
++				uTargetRefresh = rates[ 0 ];
++		}
++		if ( drm->preferred_width != 0 || drm->preferred_height != 0 || uTargetRefresh != 0 )
++		{
++			mode = find_mode( best->GetModeConnector(), drm->preferred_width, drm->preferred_height, uTargetRefresh );
++		}
+ 	}
+ 
+ 	if (!mode && best->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL) {
+@@ -2313,14 +2325,42 @@
  		}
  	}
  
@@ -75,7 +99,7 @@ a higher rate still switches up.
  
  		drmModePropertyBlobRes *pBlob = drmModeGetPropertyBlob( g_DRM.fd, ulBlobId );
  		if ( !pBlob )
-@@ -2479,30 +2508,7 @@
+@@ -2479,30 +2519,7 @@
  			else
  			{
  				// Unknown display, see if there are any other refresh rates in the EDID we can get.
@@ -107,12 +131,15 @@ a higher rate still switches up.
  			}
  		}
  
---- a/src/steamcompmgr.cpp
-+++ b/src/steamcompmgr.cpp
-@@ -953,6 +953,15 @@
+diff -uNr a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+--- a/src/steamcompmgr.cpp	2026-11-22 11:09:15.000940487 +0900
++++ b/src/steamcompmgr.cpp	2026-11-22 11:11:01.178512209 +0900
+@@ -953,9 +953,25 @@
  // Delay to stop modes flickering back and forth.
  static const uint64_t g_uDynamicRefreshDelay = 600'000'000; // 600ms
  
++static void update_app_target_refresh_cycle();
++
 +// dynamic_refresh_default_lowest: with no app target, or with the default "highest rate" target
 +// Steam sends for every game, run the panel at its lowest listed rate. A target for any other
 +// rate still switches. Initial value from GAMESCOPE_DYNAMIC_REFRESH_DEFAULT_LOWEST; change it at
@@ -120,46 +147,118 @@ a higher rate still switches up.
 +extern bool env_to_bool(const char *env);
 +gamescope::ConVar<bool> cv_dynamic_refresh_default_lowest( "dynamic_refresh_default_lowest",
 +	env_to_bool( getenv( "GAMESCOPE_DYNAMIC_REFRESH_DEFAULT_LOWEST" ) ),
-+	"Run the panel at its lowest refresh rate unless an app target asks for a specific other rate." );
++	"Run the panel at its lowest refresh rate unless an app target asks for a specific other rate.",
++	[]( gamescope::ConVar<bool> & ) { update_app_target_refresh_cycle(); } );
 +
  static int g_nCombinedAppRefreshCycleOverride[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { 0, 0 };
  bool g_nCombinedAppRefreshCycleChangeRefresh[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { true, true };
  bool g_nCombinedAppRefreshCycleChangeFPS[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { true, true };
-@@ -983,6 +992,33 @@
- 	{
- 		auto rates = GetBackend()->GetCurrentConnector()->GetValidDynamicRefreshRates();
++static bool g_bWaylandRefreshControlActive = false;
++static int g_nXWaylandFPSLimit = 0;
++static int g_nXWaylandDynamicRefresh[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { 0, 0 };
++static int g_nCommandLineFPSLimit = 0;
  
-+		// GAMESCOPE_DYNAMIC_REFRESH_PREFER_LOWEST=1: take the lowest matching
-+		// mode instead, so a 60 fps target on a 60/120 Hz panel runs the
-+		// panel at 60 Hz (one frame per refresh) rather than doubling at 120.
-+		static const bool s_bPreferLowest = env_to_bool( getenv( "GAMESCOPE_DYNAMIC_REFRESH_PREFER_LOWEST" ) );
-+		// Steam's default per-game profile asks for the panel's highest rate (120 fps cap +
-+		// refresh switching), the same request as a user picking 120. With the convar on, treat
-+		// a highest-rate target as "no preference" and keep the lowest rate (and match the FPS cap).
-+		if ( cv_dynamic_refresh_default_lowest && rates.size() > 1 && target_fps == (int)rates[ rates.size() - 1 ] )
+ static void _update_app_target_refresh_cycle()
+ {
+@@ -963,30 +979,85 @@
+ 		return;
+ 
+ 	gamescope::GamescopeScreenType type = GetBackend()->GetCurrentConnector()->GetScreenType();
+-
+-	int target_fps = g_nCombinedAppRefreshCycleOverride[type];
++	auto rates = GetBackend()->GetCurrentConnector()->GetValidDynamicRefreshRates();
++	static const bool s_bPreferLowest = env_to_bool( getenv( "GAMESCOPE_DYNAMIC_REFRESH_PREFER_LOWEST" ) );
++	const bool bInternal = ( type == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL );
++
++	int target_fps = 0;
++	bool change_refresh = false;
++	bool change_fps = false;
++	int refresh_target = 0;
++
++	if ( g_bWaylandRefreshControlActive )
++	{
++		target_fps = g_nCombinedAppRefreshCycleOverride[ type ];
++		change_refresh = g_nCombinedAppRefreshCycleChangeRefresh[ type ];
++		change_fps = g_nCombinedAppRefreshCycleChangeFPS[ type ];
++		refresh_target = target_fps;
++	}
++	else if ( g_nXWaylandFPSLimit || g_nXWaylandDynamicRefresh[ type ] )
++	{
++		target_fps = g_nXWaylandFPSLimit ? g_nXWaylandFPSLimit : g_nXWaylandDynamicRefresh[ type ];
++		change_fps = ( g_nXWaylandFPSLimit != 0 );
++		change_refresh = ( g_nXWaylandDynamicRefresh[ type ] != 0 );
++		refresh_target = g_nXWaylandDynamicRefresh[ type ] ? g_nXWaylandDynamicRefresh[ type ] : target_fps;
++	}
+ 
+ 	g_nDynamicRefreshRate[ type ] = 0;
+-	g_nSteamCompMgrTargetFPS = 0;
++	g_nSteamCompMgrTargetFPS = g_nCommandLineFPSLimit;
+ 
+ 	if ( !target_fps )
+ 	{
+ 		return;
+ 	}
+ 
+-	if ( g_nCombinedAppRefreshCycleChangeFPS[ type ] )
++	// Steam's default per-game profile asks for the panel's highest rate (120 fps cap, with or
++	// without refresh switching depending on whether 1 or 2 modes are exposed). With
++	// cv_dynamic_refresh_default_lowest=1 on the internal handheld panel, treat a highest-rate
++	// target as "no preference": keep scanout at rates[0] (60 Hz on 60/120 Hz panels, 120 Hz on
++	// single-mode 120 Hz panels) and cap g_nSteamCompMgrTargetFPS at 60 (rates[0] or rates[0]/2)
++	// even when change_refresh is false.
++	if ( cv_dynamic_refresh_default_lowest && bInternal && !rates.empty() && target_fps == (int)rates[ rates.size() - 1 ] )
++	{
++		if ( change_refresh )
++			g_nDynamicRefreshRate[ type ] = rates[ 0 ];
++		if ( change_fps )
++			g_nSteamCompMgrTargetFPS = rates.size() > 1 ? rates[ 0 ] : ( rates[ 0 ] >= 120 ? rates[ 0 ] / 2 : rates[ 0 ] );
++		return;
++	}
++
++	if ( change_fps )
+ 	{
+ 		g_nSteamCompMgrTargetFPS = target_fps;
+ 	}
+ 
+-	if ( g_nCombinedAppRefreshCycleChangeRefresh[ type ] )
++	if ( change_refresh && refresh_target > 0 )
+ 	{
+-		auto rates = GetBackend()->GetCurrentConnector()->GetValidDynamicRefreshRates();
++		if ( cv_dynamic_refresh_default_lowest && bInternal && !rates.empty() && refresh_target == (int)rates[ rates.size() - 1 ] )
 +		{
 +			g_nDynamicRefreshRate[ type ] = rates[ 0 ];
-+			if ( g_nCombinedAppRefreshCycleChangeFPS[ type ] )
-+				g_nSteamCompMgrTargetFPS = rates[ 0 ];
 +			return;
 +		}
 +
-+		if ( s_bPreferLowest )
++		// GAMESCOPE_DYNAMIC_REFRESH_PREFER_LOWEST=1: take the lowest matching
++		// mode instead, so a 60 fps target on a 60/120 Hz panel runs the
++		// panel at 60 Hz (one frame per refresh) rather than doubling at 120.
++		if ( s_bPreferLowest && bInternal )
 +		{
 +			for ( auto rate = rates.begin(); rate != rates.end(); rate++ )
 +			{
-+				if (*rate % target_fps == 0)
++				if (*rate % refresh_target == 0)
 +				{
 +					g_nDynamicRefreshRate[ type ] = *rate;
 +					return;
 +				}
 +			}
 +		}
-+
+ 
  		// Find highest mode to do refresh doubling with.
  		for ( auto rate = rates.rbegin(); rate != rates.rend(); rate++ )
  		{
-@@ -1008,6 +1044,8 @@
+-			if (*rate % target_fps == 0)
++			if (*rate % refresh_target == 0)
+ 			{
+ 				g_nDynamicRefreshRate[ type ] = *rate;
+ 				return;
+@@ -1005,9 +1076,13 @@
+ 
+ void steamcompmgr_set_app_refresh_cycle_override( gamescope::GamescopeScreenType type, int override_fps, bool change_refresh, bool change_fps_cap )
+ {
++	if ( override_fps != 0 )
++		g_bWaylandRefreshControlActive = true;
  	g_nCombinedAppRefreshCycleOverride[ type ] = override_fps;
  	g_nCombinedAppRefreshCycleChangeRefresh[ type ] = change_refresh;
  	g_nCombinedAppRefreshCycleChangeFPS[ type ] = change_fps_cap;
@@ -168,7 +267,7 @@ a higher rate still switches up.
  	update_app_target_refresh_cycle();
  }
  
-@@ -2785,9 +2821,13 @@
+@@ -2785,9 +2860,13 @@
  
  		int nDynamicRefreshHz = g_nDynamicRefreshRate[GetBackend()->GetScreenType()];
  
@@ -179,7 +278,36 @@ a higher rate still switches up.
  		int nTargetRefreshHz = nDynamicRefreshHz && steamcompmgr_window_should_refresh_switch( pFocus->focusWindow )
  			? nDynamicRefreshHz
 -			: int( rates[ rates.size() - 1 ] );
-+			: int( cv_dynamic_refresh_default_lowest ? rates[ 0 ] : rates[ rates.size() - 1 ] );
++			: int( ( cv_dynamic_refresh_default_lowest && GetBackend()->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL ) ? rates[ 0 ] : rates[ rates.size() - 1 ] );
  
  		uint64_t now = get_time_in_nanos();
  
+@@ -6256,14 +6335,15 @@
+ 	}
+ 	if ( ev->atom == ctx->atoms.gamescopeFPSLimit )
+ 	{
+-		g_nSteamCompMgrTargetFPS = get_prop( ctx, ctx->root, ctx->atoms.gamescopeFPSLimit, 0 );
+-		update_runtime_info();
++		g_nXWaylandFPSLimit = get_prop( ctx, ctx->root, ctx->atoms.gamescopeFPSLimit, 0 );
++		update_app_target_refresh_cycle();
+ 	}
+ 	for (int i = 0; i < gamescope::GAMESCOPE_SCREEN_TYPE_COUNT; i++)
+ 	{
+ 		if ( ev->atom == ctx->atoms.gamescopeDynamicRefresh[i] )
+ 		{
+-			g_nDynamicRefreshRate[i] = get_prop( ctx, ctx->root, ctx->atoms.gamescopeDynamicRefresh[i], 0 );
++			g_nXWaylandDynamicRefresh[i] = get_prop( ctx, ctx->root, ctx->atoms.gamescopeDynamicRefresh[i], 0 );
++			update_app_target_refresh_cycle();
+ 		}
+ 	}
+ 	if ( ev->atom == ctx->atoms.gamescopeLowLatency )
+@@ -8377,7 +8457,8 @@
+ 				} else if (strcmp(opt_name, "hdr-itm-target-nits") == 0) {
+ 					g_flHDRItmTargetNits = atof(optarg);
+ 				} else if (strcmp(opt_name, "framerate-limit") == 0) {
+-					g_nSteamCompMgrTargetFPS = atoi(optarg);
++					g_nCommandLineFPSLimit = atoi(optarg);
++					g_nSteamCompMgrTargetFPS = g_nCommandLineFPSLimit;
+ 				} else if (strcmp(opt_name, "reshade-effect") == 0) {
+ 					g_reshade_effect = optarg;
+ 				} else if (strcmp(opt_name, "reshade-technique-idx") == 0) {

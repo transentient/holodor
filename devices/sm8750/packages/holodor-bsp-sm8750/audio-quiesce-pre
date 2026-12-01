@@ -10,19 +10,12 @@
 #      so MBHC headphone jack detection works while the system is awake.
 #   Together, these hold LPASS_HW_MACRO, LPASS_HW_DCODEC, and 19.2 MHz MCLKs ON
 #      across s2idle, causing the ADSP to wake up >50 times/sec (~71% residency).
-#
-# Sequence:
-#   1. Drop ASoC pmdown_time to 0 ms, WCD939x/SoundWire autosuspend to 50 ms,
-#      and allow runtime PM (power/control = "auto") on SoundWire slaves.
-#   2. Load a temporary null sink (`pocknix_sleep_null`), move active sink-inputs
-#      to it, and suspend `alsa_output.platform-sound.*` and `alsa_input.platform-sound.*`.
-#   3. Wait up to 800 ms for LPASS_HW_MACRO == 0, LPASS_HW_DCODEC == 0, and both
-#      WCD939x SoundWire slaves to reach runtime_status == suspended (~99.97% ADSP
-#      sleep residency in s2idle).
 
 clk_macro=/sys/kernel/debug/clk/LPASS_HW_MACRO/clk_prepare_count
 clk_dcodec=/sys/kernel/debug/clk/LPASS_HW_DCODEC/clk_prepare_count
 state=/run/pocknix-audio-quiesce-state
+prev_file=/run/pocknix-audio-prev-default
+systemctl --no-block stop pocknix-audio-unpark.service 2>/dev/null || true
 rm -f "${state}"
 
 before_macro=$(cat "${clk_macro}" 2>/dev/null || echo 0)
@@ -44,31 +37,46 @@ done
 mod_id=""
 prev_default=""
 uid=$(id -u deck 2>/dev/null || echo 1001)
+gid=$(id -g deck 2>/dev/null || echo "${uid}")
 rdir="/run/user/${uid}"
-if [ -S "${rdir}/pulse/native" ]; then
-  prev_default=$(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl get-default-sink 2>/dev/null || true)
-  mod_id=$(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl load-module module-null-sink sink_name=pocknix_sleep_null 2>/dev/null || true)
-  if [ -n "${mod_id}" ]; then
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl set-default-sink pocknix_sleep_null 2>/dev/null || true
+
+as_deck() {
+  if command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid="${uid}" --regid="${gid}" --init-groups \
+      env HOME=/home/deck USER=deck LOGNAME=deck XDG_RUNTIME_DIR="${rdir}" "$@"
+  else
+    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" "$@"
   fi
-  for si in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sink-inputs short 2>/dev/null | awk '{print $1}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl move-sink-input "${si}" pocknix_sleep_null 2>/dev/null || true
-  done
-  for s in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound/{print $2}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl suspend-sink "${s}" 1 2>/dev/null || true
-  done
-  for src in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl suspend-source "${src}" 1 2>/dev/null || true
-  done
+}
+
+if [ -S "${rdir}/pulse/native" ]; then
+  out=$(as_deck timeout -k 1 3 /bin/sh -s << 'EOF' 2>/dev/null || true
+cur_default=$(pactl get-default-sink 2>/dev/null || true)
+mod_id=$(pactl list modules short 2>/dev/null | awk '/sink_name=pocknix_sleep_null/{print $1; exit}')
+if [ -z "${mod_id}" ]; then
+  mod_id=$(pactl load-module module-null-sink sink_name=pocknix_sleep_null 2>/dev/null || true)
+fi
+if [ -n "${mod_id}" ]; then
+  pactl set-default-sink pocknix_sleep_null 2>/dev/null || true
+  sleep 0.05
+fi
+for s in $(pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound/{print $2}'); do
+  pactl suspend-sink "${s}" 1 2>/dev/null || true
+done
+for src in $(pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
+  pactl suspend-source "${src}" 1 2>/dev/null || true
+done
+printf 'cur_default=%s\nmod_id=%s\n' "${cur_default}" "${mod_id}"
+EOF
+  )
+  cur_default=$(printf '%s\n' "${out}" | sed -n 's/^cur_default=//p' | head -n 1)
+  mod_id=$(printf '%s\n' "${out}" | sed -n 's/^mod_id=//p' | head -n 1)
+  if [ -n "${cur_default}" ] && [ "${cur_default}" != "pocknix_sleep_null" ]; then
+    prev_default="${cur_default}"
+    printf '%s\n' "${prev_default}" > "${prev_file}.tmp" && mv -f "${prev_file}.tmp" "${prev_file}"
+  elif [ -f "${prev_file}" ]; then
+    prev_default=$(head -n 1 "${prev_file}" 2>/dev/null || true)
+  fi
 fi
 
 printf 'mod_id=%s\nprev_default=%s\n' "${mod_id}" "${prev_default}" > "${state}.tmp" && mv -f "${state}.tmp" "${state}"

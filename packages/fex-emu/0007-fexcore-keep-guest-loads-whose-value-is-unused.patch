@@ -1,0 +1,95 @@
+From 4e1ad46b136b516920420869a969110a8a11bb6b Mon Sep 17 00:00:00 2001
+From: Utkarsh Dalal <dalal.utkarsh@gmail.com>
+Date: Thu, 29 Oct 2026 18:57:08 +0530
+Subject: [PATCH] IR: keep guest loads whose value is unused
+
+The dead-flag pass removes any node with no uses and no declared side
+effects. The guest load ops declare none, so a load that only fed a flag
+calculation goes away with the flags once a later instruction overwrites
+them: after `add [rsi+0x128], 1` kills every flag `cmp rax, [rdx]`
+produced, the compare is removed and then the load behind it.
+
+A load with an unused result is still observable because it can fault.
+HotSpot relies on exactly that: C1 emits its explicit null check as
+`cmp rax, [reg]` with the flags dead, and the access violation at that
+PC is what becomes the NullPointerException. With the load gone, a null
+receiver reaches the next field access and faults at a PC that is not
+in the nmethod's null-check table, and the VM aborts. Necesse
+(Temurin 17 x86-64) dies this way about 13 s after start.
+
+Declare the guest load ops as having side effects, as LoadMemPair
+already is. The flag is only read by the dead-code check, so the dead
+flag calculation is still removed and the common case becomes a bare
+load.
+
+Add a FEXLinuxTests signal test that takes the fault through such a
+compare, and InstCountCI entries that pin the surviving load.
+---
+ FEXCore/Source/Interface/IR/IR.json           |  7 +++
+ .../tests/signal/dead_flags_load_fault.cpp    | 44 +++++++++++++++++++
+ .../InstructionCountCI/FEXOpt/MultiInst.json  | 40 ++++++++++++++++-
+ .../FEXOpt/MultiInst_32bit.json               | 22 +++++++++-
+ .../FEXOpt/MultiInst_TSO.json                 | 27 +++++++++++-
+ 5 files changed, 137 insertions(+), 3 deletions(-)
+ create mode 100644 unittests/FEXLinuxTests/tests/signal/dead_flags_load_fault.cpp
+
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index 728e1c099e..c41188bcdd 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -530,6 +530,7 @@
+       },
+ 
+       "SSA = LoadMem RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
++        "HasSideEffects": true,
+         "Inline": ["", "Mem"],
+         "DestSize": "Size"
+       },
+@@ -575,6 +576,7 @@
+       },
+ 
+       "SSA = LoadMemTSO RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
++        "HasSideEffects": true,
+         "Desc": ["Does a x86 TSO compatible load from memory. Offset must be Invalid()."
+                 ],
+         "Inline": ["", "Memtso"],
+@@ -590,6 +592,7 @@
+       },
+ 
+       "FPR = VLoadVectorMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Mask, GPR:$Addr, GPR:$Offset, MemOffsetType:$OffsetType, u8:$OffsetScale": {
++        "HasSideEffects": true,
+         "Desc": ["Does a masked load similar to VPMASKMOV/VMASKMOV where the upper bit of each element",
+                  "determines whether or not that element will be loaded from memory"],
+         "ImplicitFlagClobber": true,
+@@ -605,6 +608,7 @@
+         "ElementSize": "ElementSize"
+       },
+       "FPR = VLoadVectorGatherMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Incoming, FPR:$Mask, GPR:$AddrBase, FPR:$VectorIndexLow, FPR:$VectorIndexHigh, OpSize:$VectorIndexElementSize, u8:$OffsetScale, u8:$DataElementOffsetStart, u8:$IndexElementOffsetStart, OpSize:$AddrSize, i1:$MaskAllOnes{false}": {
++        "HasSideEffects": true,
+         "Desc": [
+           "Does a masked load similar to VPGATHERD* where the upper bit of each element",
+           "determines whether or not that element will be loaded from memory.",
+@@ -620,6 +624,7 @@
+         ]
+       },
+       "FPR = VLoadVectorGatherMaskedQPS OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Incoming, FPR:$MaskReg, GPR:$AddrBase, FPR:$VectorIndexLow, FPR:$VectorIndexHigh, u8:$OffsetScale, OpSize:$AddrSize, i1:$MaskAllOnes{false}": {
++        "HasSideEffects": true,
+         "Desc": [
+           "Does a masked load similar to VPGATHERQPS where the upper bit of each element",
+           "determines whether or not that element will be loaded from memory.",
+@@ -637,6 +642,7 @@
+         ]
+       },
+       "FPR = VLoadVectorElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Index, GPR:$Addr": {
++        "HasSideEffects": true,
+         "Desc": ["Does a memory load to a single element of a vector.",
+                  "Leaves the rest of the vector's data intact.",
+                  "Matches arm64 ld1 semantics"],
+@@ -776,6 +782,7 @@
+         ]
+       },
+       "FPR = VLoadNonTemporal OpSize:#RegisterSize, GPR:$Addr, i8:$Offset": {
++        "HasSideEffects": true,
+         "Desc": ["Does a non-temporal memory load of a vector.",
+                  "Matches arm64 SVE ldnt1b semantics.",
+                  "Specifically weak-memory model ordered to match x86 non-temporal stores."

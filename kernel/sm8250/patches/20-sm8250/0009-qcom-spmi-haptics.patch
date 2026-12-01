@@ -34,7 +34,7 @@ diff -rupbN linux.orig/drivers/input/misc/Makefile linux/drivers/input/misc/Make
 diff -rupbN linux.orig/drivers/input/misc/qcom-spmi-haptics.c linux/drivers/input/misc/qcom-spmi-haptics.c
 --- linux.orig/drivers/input/misc/qcom-spmi-haptics.c	1970-01-01 00:00:00.000000000 +0000
 +++ linux/drivers/input/misc/qcom-spmi-haptics.c	2024-11-29 21:45:59.490775781 +0000
-@@ -0,0 +1,990 @@
+@@ -0,0 +1,989 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2021, Caleb Connolly <caleb@connolly.tech>
@@ -683,6 +683,7 @@ diff -rupbN linux.orig/drivers/input/misc/qcom-spmi-haptics.c linux/drivers/inpu
 +		goto out;
 +	}
 +
++	spmi_haptics_write_vmax(haptics);
 +	ret = spmi_haptics_module_enable(haptics, true);
 +	if (ret < 0) {
 +		dev_err(haptics->dev, "Error enabling module, ret=%d\n", ret);
@@ -804,8 +805,6 @@ diff -rupbN linux.orig/drivers/input/misc/qcom-spmi-haptics.c linux/drivers/inpu
 +	dev_dbg(haptics->dev, "%s: magnitude: %d, vmax: %d", __func__,
 +		haptics->magnitude, haptics->vmax);
 +
-+	spmi_haptics_write_vmax(haptics);
-+
 +end:
 +	schedule_work(&haptics->work);
 +
@@ -830,8 +829,9 @@ diff -rupbN linux.orig/drivers/input/misc/qcom-spmi-haptics.c linux/drivers/inpu
 +		return -ENODEV;
 +
 +	node = pdev->dev.of_node;
-+
 +	haptics->dev = &pdev->dev;
++	mutex_init(&haptics->play_lock);
++	INIT_WORK(&haptics->work, spmi_haptics_work);
 +
 +	ret = of_property_read_u32(node, "reg", &haptics->base);
 +	if (ret < 0) {
@@ -935,7 +935,6 @@ diff -rupbN linux.orig/drivers/input/misc/qcom-spmi-haptics.c linux/drivers/inpu
 +	if (!input_dev)
 +		return -ENOMEM;
 +
-+	INIT_WORK(&haptics->work, spmi_haptics_work);
 +	haptics->haptics_input_dev = input_dev;
 +
 +	input_dev->name = "spmi_haptics";

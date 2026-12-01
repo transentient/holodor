@@ -12,6 +12,16 @@
 # silently failed and Steam re-suspended the device 1s after wake. So: retry until logind
 # accepts (it does within a few hundred ms of the operation closing).
 systemd-run -q --collect --unit=pocknix-wake-grace /bin/sh -c '
+  (
+    for bus in /run/user/*/bus; do
+      [ -S "$bus" ] || continue
+      uid=$(basename "$(dirname "$bus")")
+      [ "$uid" -ge 1000 ] 2>/dev/null || continue
+      busctl --timeout=2 --user --machine="${uid}@" call \
+        org.freedesktop.ScreenSaver /org/freedesktop/ScreenSaver \
+        org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1 || true
+    done
+  ) &
   i=0
   while [ $i -lt 40 ]; do
     systemd-inhibit --what=sleep --mode=block --why="post-resume grace" sleep 15 && exit 0

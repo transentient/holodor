@@ -51,8 +51,8 @@ def rom_dir() -> str:
 
 ROMS = rom_dir()
 PLAY = "/usr/bin/pocknix-play"
-OWNER = "pocknix"  # DevkitGameID marker for entries we own
-TAG = "Pocknix"
+OWNER = "holodor"  # DevkitGameID marker for entries we own (legacy: "pocknix")
+TAG = "Holodor"
 
 TYPE_MAP, TYPE_STR, TYPE_INT, END = 0x00, 0x01, 0x02, 0x08
 
@@ -161,7 +161,7 @@ def sync(cfgdir: str, desired: list[dict]) -> None:
     kept = [
         v for v in shortcuts.values()
         if isinstance(v, dict)
-        and v.get("DevkitGameID") != OWNER
+        and v.get("DevkitGameID") not in (OWNER, "pocknix")
         and str(v.get("appname", v.get("AppName", ""))).lower() != "es-de"
     ]
     merged = kept + desired

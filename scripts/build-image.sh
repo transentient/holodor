@@ -26,27 +26,36 @@ render_pacman_conf() {
 # chroot, so the repo Server is that in-chroot path.
 append_local_repo() {
   local out="$1"
-  grep -q '^\[pocknix\]' "${out}" && return 0
-  log "adding local pocknix repo"
+  if grep -q '^\[pocknix\]' "${out}"; then
+    sed -i 's/^\[pocknix\]/[holodor]/' "${out}"
+  fi
+  grep -q '^\[holodor\]' "${out}" && return 0
+  log "adding local holodor repo"
   cat >> "${out}" <<EOF
 
-[pocknix]
+[holodor]
 SigLevel = Never
 Server = file:///localrepo
 EOF
 }
 
-# Install the local [pocknix] packages into the rootfs: the shared core set
+# Install the local [holodor] packages into the rootfs: the shared core set
 # (config/packages/pocknix-core.list), the emulation set (pocknix-emulation.list),
 # the SoC kernel (${KERNEL_PKG}), then the device metapackage
 # (devices/${DEVICE}/packages.list) which pulls the device BSP.
 install_local_packages() {
   local root="$1"
-  if [ ! -f "${LOCAL_REPO_DIR}/pocknix.db" ]; then
+  if [ ! -f "${LOCAL_REPO_DIR}/holodor.db" ] && [ -f "${LOCAL_REPO_DIR}/pocknix.db" ]; then
+    cp -a "${LOCAL_REPO_DIR}/pocknix.db.tar.gz" "${LOCAL_REPO_DIR}/holodor.db.tar.gz" 2>/dev/null || true
+    cp -a "${LOCAL_REPO_DIR}/pocknix.files.tar.gz" "${LOCAL_REPO_DIR}/holodor.files.tar.gz" 2>/dev/null || true
+    ln -sf holodor.db.tar.gz "${LOCAL_REPO_DIR}/holodor.db"
+    ln -sf holodor.files.tar.gz "${LOCAL_REPO_DIR}/holodor.files" 2>/dev/null || true
+  fi
+  if [ ! -f "${LOCAL_REPO_DIR}/holodor.db" ]; then
     warn "no local repo at ${LOCAL_REPO_DIR} (build-packages.sh didn't run?) — skipping local pkgs"
     return 0
   fi
-  log "installing local pocknix packages (config/packages/pocknix-core.list + ${DEVICE} device set)"
+  log "installing local holodor packages (config/packages/pocknix-core.list + ${DEVICE} device set)"
   append_local_repo "${root}/etc/pacman.conf"
   mkdir -p "${root}/localrepo"
   mount --bind "${LOCAL_REPO_DIR}" "${root}/localrepo"
@@ -55,12 +64,12 @@ install_local_packages() {
   # there). Device packages (BSP + metapackage) come from devices/${DEVICE}/packages.list,
   # installed AFTER the kernel step below (the metapackage depends on the kernel package).
   #
-  # QUALIFY every target with `pocknix/`: `pacman -S <name>` selects the FIRST repo in pacman.conf
-  # order that has the name (NOT the highest version), and [pocknix] is appended LAST — so an
+  # QUALIFY every target with `holodor/`: `pacman -S <name>` selects the FIRST repo in pacman.conf
+  # order that has the name (NOT the highest version), and [holodor] is appended LAST — so an
   # unqualified `gamescope`/`mangohud` would resolve to ALARM's [extra] copy (gamescope's vanilla
   # build black-screens the rotated panel; our patched mangohud has the Adreno reader). epoch=1 only
   # affects `-Syu` upgrades, not `-S` selection. Qualifying forces our builds and errors loudly if a
-  # local package is genuinely missing from [pocknix] instead of silently grabbing ALARM's.
+  # local package is genuinely missing from [holodor] instead of silently grabbing ALARM's.
   # mesa-next + vulkan-freedreno-next: our epoch-2 trimmed/tuned 26.3.0-dev builds REPLACE the
   # ALARM mesa/vulkan-freedreno that base.list installed for bootstrap. The names now DIFFER
   # (the -next packages carry provides/conflicts on the plain names), so this is a conflict
@@ -69,31 +78,31 @@ install_local_packages() {
   # (no-op when there is no conflict).
   local -a _pkgs=()
   local _p
-  while read -r _p; do _pkgs+=("pocknix/${_p}"); done \
+  while read -r _p; do _pkgs+=("holodor/${_p}"); done \
     < <(read_pkglist "${CONFIG_DIR}/packages/pocknix-core.list")
   chroot "${root}" pacman -S --noconfirm --ask 4 --needed "${_pkgs[@]}"
-  # GUARD: these local builds MUST come from [pocknix], not silently fall back / go missing. gamescope
+  # GUARD: these local builds MUST come from [holodor], not silently fall back / go missing. gamescope
   # especially: ALARM's vanilla lacks --use-rotation-shader and black-screens on the RP6 (bitten 3x).
   local mesa_ver; mesa_ver="$(chroot "${root}" pacman -Q mesa-next 2>/dev/null | awk '{print $2}')"
   [ -n "${mesa_ver}" ] || mesa_ver="$(chroot "${root}" pacman -Q mesa 2>/dev/null | awk '{print $2}')"
   case "${mesa_ver}" in
-    2:*) log "mesa OK: ${mesa_ver} (epoch-2 pocknix trimmed build)" ;;
-    *) die "mesa resolved to '${mesa_ver}', NOT our epoch-2 [pocknix] build — the image would ship ALARM's all-driver mesa. Confirm build/localrepo/mesa-2:*.pkg.tar.* exists AND is in pocknix.db ('make packages PKG=mesa'), then re-run." ;;
+    2:*) log "mesa OK: ${mesa_ver} (epoch-2 holodor trimmed build)" ;;
+    *) die "mesa resolved to '${mesa_ver}', NOT our epoch-2 [holodor] build — the image would ship ALARM's all-driver mesa. Confirm build/localrepo/mesa-2:*.pkg.tar.* exists AND is in holodor.db ('make packages PKG=mesa'), then re-run." ;;
   esac
   local gs_ver; gs_ver="$(chroot "${root}" pacman -Q gamescope 2>/dev/null | awk '{print $2}')"
   case "${gs_ver}" in
     1:*rocknix*) log "gamescope OK: ${gs_ver} (epoch-1 patched build)" ;;
-    *) die "gamescope resolved to '${gs_ver}', NOT our epoch-1 [pocknix] rocknix build. Vanilla gamescope can't drive the RP6's rotated panel (no --use-rotation-shader) -> black screen. The install pins pocknix/gamescope, so reaching here means [pocknix] is missing it: confirm build/localrepo/gamescope-1:*.pkg.tar.* exists AND is registered in pocknix.db ('make packages PKG=gamescope' rebuilds + repo-adds it), then re-run." ;;
+    *) die "gamescope resolved to '${gs_ver}', NOT our epoch-1 [holodor] rocknix build. Vanilla gamescope can't drive the RP6's rotated panel (no --use-rotation-shader) -> black screen. The install pins holodor/gamescope, so reaching here means [holodor] is missing it: confirm build/localrepo/gamescope-1:*.pkg.tar.* exists AND is registered in holodor.db ('make packages PKG=gamescope' rebuilds + repo-adds it), then re-run." ;;
   esac
   local lp
   for lp in fex-emu fex-rootfs; do
     chroot "${root}" pacman -Q "${lp}" >/dev/null 2>&1 || {
-      die "${lp} not installed — its local build wasn't in [pocknix]. Build it: 'make packages PKG=${lp}' (fex-rootfs downloads the ~1.1 GB Arch x86 squashfs once), confirm build/localrepo/${lp}-*.pkg.tar.* exists, then re-run."
+      die "${lp} not installed — its local build wasn't in [holodor]. Build it: 'make packages PKG=${lp}' (fex-rootfs downloads the ~1.1 GB Arch x86 squashfs once), confirm build/localrepo/${lp}-*.pkg.tar.* exists, then re-run."
     }
   done
-  # holodor-desktop must come from [pocknix] too (it pulls the Plasma Mobile stack from ALARM).
+  # holodor-desktop must come from [holodor] too (it pulls the Plasma Mobile stack from ALARM).
   chroot "${root}" pacman -Q holodor-desktop >/dev/null 2>&1 || chroot "${root}" pacman -Q pocknix-desktop >/dev/null 2>&1 || {
-    die "holodor-desktop not installed — its local build wasn't in [pocknix]. Build it: 'make packages PKG=holodor-desktop', confirm build/localrepo/holodor-desktop-*.pkg.tar.* exists, then re-run."
+    die "holodor-desktop not installed — its local build wasn't in [holodor]. Build it: 'make packages PKG=holodor-desktop', confirm build/localrepo/holodor-desktop-*.pkg.tar.* exists, then re-run."
   }
   # Emulation layer (config/packages/pocknix-emulation.list): ES-DE frontend, vendored core
   # set, AppImage emulators. ALARM-side deps (retroarch, ppsspp, fuse2) came from
@@ -102,7 +111,7 @@ install_local_packages() {
   # pocknix-steam-sync (direct shortcuts.vdf write) instead; the PKGBUILD is retired to
   # packages/attic/ (outside the build glob — makepkg + pacman -U it manually if ever wanted).
   _pkgs=()
-  while read -r _p; do _pkgs+=("pocknix/${_p}"); done \
+  while read -r _p; do _pkgs+=("holodor/${_p}"); done \
     < <(read_pkglist "${CONFIG_DIR}/packages/pocknix-emulation.list")
   # HOLODOR: the emulation list may be fully commented (v0 is Steam-only) —
   # pacman errors on an empty target list.
@@ -116,8 +125,8 @@ install_local_packages() {
   # whole image over 3DS/GameCube/WiiU.
   local oe
   for oe in dolphin-emu azahar cemu; do
-    chroot "${root}" pacman -S --noconfirm --needed "pocknix/${oe}" 2>/dev/null \
-      || warn "optional emulator ${oe} not in [pocknix] (build failed/skipped?) — image ships WITHOUT it"
+    chroot "${root}" pacman -S --noconfirm --needed "holodor/${oe}" 2>/dev/null \
+      || warn "optional emulator ${oe} not in [holodor] (build failed/skipped?) — image ships WITHOUT it"
   done
   # Kernel: swap ALARM's generic linux-aarch64 for our SoC kernel package (Image + modules,
   # built by `make kernel` -> staged into the package). Its own step (not bundled above) so a
@@ -125,16 +134,16 @@ install_local_packages() {
   if [[ ",${HOLODOR_IGNORE_PKGS:-}," == *",${KERNEL_PKG},"* ]] && chroot "${root}" pacman -Q "${KERNEL_PKG}" >/dev/null 2>&1; then
     # the explicit -S below would override pacman --ignore; a pinned, already-installed kernel stays
     log "kernel pinned (HOLODOR_IGNORE_PKGS): keeping $(chroot "${root}" pacman -Q "${KERNEL_PKG}")"
-  elif chroot "${root}" pacman -Si "pocknix/${KERNEL_PKG}" >/dev/null 2>&1; then
+  elif chroot "${root}" pacman -Si "holodor/${KERNEL_PKG}" >/dev/null 2>&1; then
     chroot "${root}" pacman -Rdd --noconfirm linux-aarch64 2>/dev/null || true
     rm -rf "${root}/boot/initramfs-linux"*.img 2>/dev/null || true
-    chroot "${root}" pacman -S --noconfirm --ask 4 "pocknix/${KERNEL_PKG}"
+    chroot "${root}" pacman -S --noconfirm --ask 4 "holodor/${KERNEL_PKG}"
     chroot "${root}" pacman -Q "${KERNEL_PKG}" >/dev/null 2>&1 || {
       die "${KERNEL_PKG} failed to install — check the pacman output above."
     }
     log "kernel OK: $(chroot "${root}" pacman -Q "${KERNEL_PKG}")"
   else
-    die "${KERNEL_PKG} not in [pocknix] — run 'make kernel' first (build-packages.sh stages build/kernel/out into the package), then re-run. Without it the rootfs has no matching modules for the booted kernel."
+    die "${KERNEL_PKG} not in [holodor] — run 'make kernel' first (build-packages.sh stages build/kernel/out into the package), then re-run. Without it the rootfs has no matching modules for the booted kernel."
   fi
   # HOLODOR (WP4 B8, 2026-09-24): drop the base tarball's own kernel. Holo Core pre-installs
   # `linux` (6.17.8: 126 MB of modules + vmlinuz under /usr/lib/modules) with its `initramfs`
@@ -166,13 +175,13 @@ install_local_packages() {
   # Device selection LAST: the per-device metapackage (devices/${DEVICE}/packages.list)
   # pins the device identity and pulls the BSP + the kernel package (already present).
   _pkgs=()
-  while read -r _p; do _pkgs+=("pocknix/${_p}"); done \
+  while read -r _p; do _pkgs+=("holodor/${_p}"); done \
     < <(read_pkglist "${DEVICE_DIR}/packages.list")
   chroot "${root}" pacman -S --noconfirm --ask 4 --needed "${_pkgs[@]}"
   # Resume-build staleness: everything above is `--needed` on EXPLICIT names, so a package
   # that only entered as a dependency (the BSP via the device metapackage) never upgrades
   # when its pkgrel is bumped — a resumed image silently ships the old build (this shipped
-  # a dead-controls BSP once). Re-sync every INSTALLED package that [pocknix] carries:
+  # a dead-controls BSP once). Re-sync every INSTALLED package that [holodor] carries:
   # --needed skips same-version, uninstalled ones (optional emulators) stay absent.
   _stale=()
   while read -r _p; do
@@ -183,8 +192,8 @@ install_local_packages() {
     # EXACT installed name — else this loop re-adds the plain package its -next replacement
     # conflicts with and the transaction dies (bitten by the mesa-next driver swap).
     [ "$(chroot "${root}" pacman -Q "${_p}" 2>/dev/null | awk '{print $1}')" = "${_p}" ] \
-      && _stale+=("pocknix/${_p}")
-  done < <(chroot "${root}" pacman -Slq pocknix)
+      && _stale+=("holodor/${_p}")
+  done < <(chroot "${root}" pacman -Slq holodor)
   [ "${#_stale[@]}" -gt 0 ] && chroot "${root}" pacman -S --noconfirm --ask 4 --needed "${_stale[@]}"
   chroot "${root}" pacman -Q "${DEVICE_BSP_PKG}" >/dev/null 2>&1 || {
     die "${DEVICE_BSP_PKG} not installed — the device metapackage should have pulled it. Check devices/${DEVICE}/packages.list and 'make packages'."
@@ -192,18 +201,18 @@ install_local_packages() {
   log "device OK: $(chroot "${root}" pacman -Q "${DEVICE_META_PKG}" 2>/dev/null || echo "${DEVICE}")"
   umount "${root}/localrepo"
   rmdir "${root}/localrepo" 2>/dev/null || true
-  # Drop the build-only [pocknix] stanza (its file:///localrepo bind mount doesn't exist on
+  # Drop the build-only [holodor] stanza (its file:///localrepo bind mount doesn't exist on
   # the device). With POCKNIX_REPO_URL set, re-add a stanza pointing at the PUBLISHED repo
   # (see docs/pacman-repo.md), inserted ABOVE [core]: `pacman -S <name>` picks the FIRST
-  # repo that carries the name, so pocknix must outrank ALARM for our same-name packages
+  # repo that carries the name, so holodor must outrank ALARM for our same-name packages
   # (mesa, gamescope, ...). Without it the image ships reflash-only, as before.
-  sed -i '/^\[pocknix\]/,+2d' "${root}/etc/pacman.conf"
+  sed -i '/^\[holodor\]/,+2d; /^\[pocknix\]/,+2d' "${root}/etc/pacman.conf"
   # Per-SoC published repo: POCKNIX_REPO_URL is the BASE url; each SoC's tree
   # lives under it (tuned packages share pkgnames across SoCs with different
   # binaries, so the trees must not mix — see pocknix-notes dev/pacman-repo.md).
   if [ -n "${POCKNIX_REPO_URL}" ]; then
-    log "shipping [pocknix] repo stanza -> ${POCKNIX_REPO_URL}/${SOC} (SigLevel ${POCKNIX_REPO_SIGLEVEL})"
-    sed -i "0,/^\[core\]/s||[pocknix]\nSigLevel = ${POCKNIX_REPO_SIGLEVEL}\nServer = ${POCKNIX_REPO_URL}/${SOC}\n\n[core]|" \
+    log "shipping [holodor] repo stanza -> ${POCKNIX_REPO_URL}/${SOC} (SigLevel ${POCKNIX_REPO_SIGLEVEL})"
+    sed -i "0,/^\[core\]/s||[holodor]\nSigLevel = ${POCKNIX_REPO_SIGLEVEL}\nServer = ${POCKNIX_REPO_URL}/${SOC}\n\n[core]|" \
       "${root}/etc/pacman.conf"
     # Trust the repo key out of the box: bake the exported public key + lsign it, so a
     # fresh image can `pacman -Syu` without a manual pacman-key dance.
@@ -349,11 +358,13 @@ install_firmware() {
       fi
       mkdir -p "${fwdir}/$(dirname "${f}")"
       if curl -fsSL --retry 3 --max-time 120 -o "${fwdir}/${f}" \
-           "https://web.git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/${f}"; then
+           "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/${f}" \
+         && ! head -c 64 "${fwdir}/${f}" | grep -qiE '<!doctype|<html'; then
         chown root:root "${fwdir}/${f}"; chmod 644 "${fwdir}/${f}"
         log "  fetched ${f}"
         fetched=$((fetched+1))
       else
+        rm -f "${fwdir}/${f}"
         warn "  could NOT fetch ${f} — device may lack this firmware"
         missing=$((missing+1))
       fi

@@ -1,4 +1,4 @@
-const manifest = {"name":"Pocknix Control"};
+const manifest = {"name":"Holodor Control"};
 const API_VERSION = 2;
 const internalAPIConnection = window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit;
 if (!internalAPIConnection) {
@@ -37,6 +37,7 @@ const setLedMode = (mode) => call("set_led_mode", mode);
 const zeroStickCenters = () => call("zero_stick_centers");
 const resetStickCenters = () => call("reset_stick_centers");
 const setDownloadInhibitMode = (mode) => call("set_download_inhibit_mode", mode);
+const setOledIdleMode = (mode) => call("set_oled_idle_mode", mode);
 const setLavdMode = (mode) => call("set_lavd_mode", mode);
 const saveTweaks = (data) => call("save_tweaks", data);
 const detectSdcard = () => call("detect_sdcard");
@@ -453,6 +454,12 @@ function Games({ config, setConfig }) {
     const storedProfile = values.fexProfile;
     const fexValue = storedProfile && presets[storedProfile] ? storedProfile : "default";
     const fexOptions = Object.entries(presets).map(([id, profile]) => ({ data: id, label: profile.label }));
+    const turnipList = config.turnipDrivers && config.turnipDrivers.length
+        ? config.turnipDrivers
+        : [{ id: "", label: "System default" }];
+    const turnipOptions = turnipList.map((d) => ({ data: d.id, label: d.label }));
+    const storedTurnip = String(values.turnipDriver ?? "");
+    const turnipValue = turnipOptions.some((option) => option.data === storedTurnip) ? storedTurnip : "";
     const storedPower = String(values.powerProfile ?? "");
     const powerValue = powerProfileOptions.some((option) => option.data === storedPower) ? storedPower : "";
     const storedLatency = String(values.audioLatency ?? "");
@@ -475,7 +482,7 @@ function Games({ config, setConfig }) {
             next[key] = wanted;
         patchSettings({ fexFlags: next });
     };
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "GAME TWEAKS", children: [SP_JSX.jsx(SelectEdit, { label: "Game", value: game?.appid || "", options: editTargetOptions(config), onChange: setSelectedGame }), SP_JSX.jsx("div", { className: "pocknix-note", children: "Changes apply on next game launch" }), !editingDefault ? SP_JSX.jsx(DFL.ToggleField, { label: "Use Per-Game Settings", checked: perGameEnabled, onChange: setPerGameEnabled }) : null, editingDefault || perGameEnabled ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(SelectEdit, { label: "Power Profile", value: powerValue, options: powerProfileOptions, onChange: (id) => patchSettings({ powerProfile: id }) }), SP_JSX.jsx(SelectEdit, { label: "FEX Preset", value: fexValue, options: fexOptions, onChange: (id) => patchSettings({ fexProfile: id, fexFlags: {} }) }), SP_JSX.jsx(SelectEdit, { label: "Audio Buffer", value: audioValue, options: audioLatencyOptions, onChange: (id) => patchSettings({ audioLatency: id }) }), SP_JSX.jsx(DFL.ToggleField, { label: "120 Hz Screen", description: "Run the screen at 120 Hz for this game. Off: 60 Hz, which is smoother unless the game holds 120 fps.", checked: values.refresh120 === true, onChange: (on) => patchSettings({ refresh120: on }) }), SP_JSX.jsx(DFL.ToggleField, { label: "Proton Game Fixes", description: "Let Proton apply its per-game fixes on launch. Off by default: some fixes never finish on this device.", checked: values.protonfixes === true, onChange: (on) => patchSettings({ protonfixes: on }) }), SP_JSX.jsx(DFL.ToggleField, { label: "Frame Insertion (LSFG)", description: "Doubles presented fps by interpolation. Needs Lossless Scaling installed from Steam. Adds a little input latency.", checked: lsfgEnabled, onChange: (on) => patchSettings({ lsfg: { ...lsfgSettings, enabled: on } }) }), lsfgEnabled ? (SP_JSX.jsx(SelectEdit, { label: "Insertion Multiplier", value: lsfgMultiplier, options: lsfgMultiplierOptions, onChange: (m) => patchSettings({ lsfg: { ...lsfgSettings, enabled: true, multiplier: String(m) } }) })) : null, SP_JSX.jsxs("div", { className: "pocknix-note", children: ["Advanced FEX flags", Object.keys(flagOverrides).length ? " (modified)" : ""] }), fexFlagDefs.map(({ key, label }) => (SP_JSX.jsx(DFL.ToggleField, { label: label, checked: effectiveFlag(key), onChange: (on) => setFlag(key, on) }, key)))] })) : null] }), SP_JSX.jsx(AddGameSection, {})] }));
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "GAME TWEAKS", children: [SP_JSX.jsx(SelectEdit, { label: "Game", value: game?.appid || "", options: editTargetOptions(config), onChange: setSelectedGame }), SP_JSX.jsx("div", { className: "pocknix-note", children: "Changes apply on next game launch" }), !editingDefault ? SP_JSX.jsx(DFL.ToggleField, { label: "Use Per-Game Settings", checked: perGameEnabled, onChange: setPerGameEnabled }) : null, editingDefault || perGameEnabled ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(SelectEdit, { label: "Power Profile", value: powerValue, options: powerProfileOptions, onChange: (id) => patchSettings({ powerProfile: id }) }), SP_JSX.jsx(SelectEdit, { label: "Turnip Driver", value: turnipValue, options: turnipOptions, onChange: (id) => patchSettings({ turnipDriver: id }) }), SP_JSX.jsx(SelectEdit, { label: "FEX Preset", value: fexValue, options: fexOptions, onChange: (id) => patchSettings({ fexProfile: id, fexFlags: {} }) }), SP_JSX.jsx(SelectEdit, { label: "Audio Buffer", value: audioValue, options: audioLatencyOptions, onChange: (id) => patchSettings({ audioLatency: id }) }), SP_JSX.jsx(DFL.ToggleField, { label: "120 Hz Screen", description: "Run the screen at 120 Hz for this game. Off: 60 Hz, which is smoother unless the game holds 120 fps.", checked: values.refresh120 === true, onChange: (on) => patchSettings({ refresh120: on }) }), SP_JSX.jsx(DFL.ToggleField, { label: "Proton Game Fixes", description: "Let Proton apply its per-game fixes on launch. Off by default: some fixes never finish on this device.", checked: values.protonfixes === true, onChange: (on) => patchSettings({ protonfixes: on }) }), SP_JSX.jsx(DFL.ToggleField, { label: "Frame Insertion (LSFG)", description: "Doubles presented fps by interpolation. Needs Lossless Scaling installed from Steam. Adds a little input latency.", checked: lsfgEnabled, onChange: (on) => patchSettings({ lsfg: { ...lsfgSettings, enabled: on } }) }), lsfgEnabled ? (SP_JSX.jsx(SelectEdit, { label: "Insertion Multiplier", value: lsfgMultiplier, options: lsfgMultiplierOptions, onChange: (m) => patchSettings({ lsfg: { ...lsfgSettings, enabled: true, multiplier: String(m) } }) })) : null, SP_JSX.jsxs("div", { className: "pocknix-note", children: ["Advanced FEX flags", Object.keys(flagOverrides).length ? " (modified)" : ""] }), fexFlagDefs.map(({ key, label }) => (SP_JSX.jsx(DFL.ToggleField, { label: label, checked: effectiveFlag(key), onChange: (on) => setFlag(key, on) }, key)))] })) : null] }), SP_JSX.jsx(AddGameSection, {})] }));
 }
 
 const TEMP_MIN = 0;
@@ -810,6 +817,12 @@ const downloadInhibitOptions = [
     { data: "plugged", label: "Only on charger" },
     { data: "never", label: "Never" },
 ];
+const oledIdleOptions = [
+    { data: "default", label: "Default (3m dim, 5m screen off)" },
+    { data: "aggressive", label: "Aggressive (1m dim, 2m screen off)" },
+    { data: "relaxed", label: "Relaxed (5m dim, 10m screen off)" },
+    { data: "off", label: "Off" },
+];
 const lavdOptions = [
     { data: "autopilot", label: "Autopilot" },
     { data: "performance", label: "Performance" },
@@ -891,7 +904,7 @@ function Power({ config, setConfig, reload }) {
     const applyMode = async (setter, mode) => {
         try {
             const next = await setter(mode);
-            setConfig((current) => (current ? { ...current, fanMode: next.fanMode, fanCurves: next.fanCurves, powerMode: next.powerMode, lavdMode: next.lavdMode, downloadInhibitMode: next.downloadInhibitMode } : current));
+            setConfig((current) => (current ? { ...current, fanMode: next.fanMode, fanCurves: next.fanCurves, powerMode: next.powerMode, lavdMode: next.lavdMode, downloadInhibitMode: next.downloadInhibitMode, oledIdleMode: next.oledIdleMode } : current));
         }
         catch (error) {
             reload();
@@ -926,7 +939,7 @@ function Power({ config, setConfig, reload }) {
             return;
         DFL.showModal(SP_JSX.jsx(FanCurveModal, { name: config.fanMode, curve: activeCurve, existing: config.fanCurves, onSaved: (next) => setConfig((current) => (current ? { ...current, fanMode: next.fanMode, fanCurves: next.fanCurves } : current)) }));
     };
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "PERFORMANCE", children: [SP_JSX.jsx(SelectEdit, { label: "Power Profile", value: config.powerMode, options: powerOptions, onChange: (mode) => applyMode(setPowerMode, mode) }), SP_JSX.jsx(SelectEdit, { label: "Charge Limit", value: config.chargeLimit, options: chargeOptions, onChange: (pct) => applyCharge(pct) }), config.canBypassCharging && (SP_JSX.jsx(DFL.ToggleField, { label: "Bypass Charging (Charge Separation)", description: "Power the system directly from USB-C while pausing battery charging to reduce heat and battery wear.", checked: config.bypassCharging === true, onChange: applyBypass })), SP_JSX.jsx(SelectEdit, { label: "CPU Scheduler", value: config.lavdMode, options: lavdOptions, onChange: (mode) => applyMode(setLavdMode, mode) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "DOWNLOADS", children: [SP_JSX.jsx(SelectEdit, { label: "Stay awake for downloads", value: config.downloadInhibitMode || "always", options: downloadInhibitOptions, onChange: (mode) => applyMode(setDownloadInhibitMode, mode) }), SP_JSX.jsx("div", { className: "pocknix-note", children: "A download that is interrupted by sleep does not resume on its own. While one is running and this is on, the device stays awake and the power button will not put it to sleep. Below 5% on battery it powers off regardless." })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "FAN", children: [SP_JSX.jsx(SelectEdit, { label: "Fan Curve", value: config.fanMode, options: fanOptions(config), onChange: (mode) => applyMode(setFanMode, mode) }), activeCurve ? SP_JSX.jsx(FanCurveGraph, { points: parseCurve(activeCurve.curve), currentTemp: fan?.temp ?? null }) : null, SP_JSX.jsx("div", { className: "pocknix-note", children: fan && fan.temp !== null && fan.percent !== null ? `Now: ${fan.temp}°C, fan at ${fan.percent}%` : "Fan readout unavailable" }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: openEditor, disabled: !activeCurve, children: activeCurve?.factory ? "Customize this curve..." : "Edit this curve..." }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "STICKS", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", description: "Sets the resting position of both sticks as centre. Let go of the sticks first." + (config.stickCenters ? " Saved: " + config.stickCenters : ""), onClick: zeroSticks, children: "Zero stick centres" }) }), config.stickCenters && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: resetSticks, children: "Reset stick centres" }) })), stickMsg && SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: "12px", opacity: 0.8 }, children: stickMsg }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "STICK LEDS", children: [SP_JSX.jsx(SelectEdit, { label: "Effect", value: config.ledMode, options: ledEffectOptions, onChange: (mode) => applyLedMode(mode) }), ledColorRelevant && (SP_JSX.jsx(ColorPalette, { colors: ledColorPresets, value: config.ledColor, onChange: (hex) => applyLed(hex) }))] }), config.canBootAndroid && (SP_JSX.jsxs(DFL.PanelSection, { title: "DUAL BOOT", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", description: "Sets ROCKNIX ABL boot mode to Android and restarts the device.", onClick: handleBootAndroid, children: confirmAndroid ? "Tap again to confirm Reboot to Android" : "Reboot to Android" }) }), confirmAndroid && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setConfirmAndroid(false), children: "Cancel" }) })), androidMsg && SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: "12px", opacity: 0.8 }, children: androidMsg }) })] }))] }));
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "PERFORMANCE", children: [SP_JSX.jsx(SelectEdit, { label: "Power Profile", value: config.powerMode, options: powerOptions, onChange: (mode) => applyMode(setPowerMode, mode) }), SP_JSX.jsx(SelectEdit, { label: "Charge Limit", value: config.chargeLimit, options: chargeOptions, onChange: (pct) => applyCharge(pct) }), config.canBypassCharging && (SP_JSX.jsx(DFL.ToggleField, { label: "Bypass Charging (Charge Separation)", description: "Power the system directly from USB-C while pausing battery charging to reduce heat and battery wear.", checked: config.bypassCharging === true, onChange: applyBypass })), SP_JSX.jsx(SelectEdit, { label: "CPU Scheduler", value: config.lavdMode, options: lavdOptions, onChange: (mode) => applyMode(setLavdMode, mode) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "DOWNLOADS & DISPLAY", children: [SP_JSX.jsx(SelectEdit, { label: "OLED Burn-In Protection", value: config.oledIdleMode || "default", options: oledIdleOptions, onChange: (mode) => applyMode(setOledIdleMode, mode) }), SP_JSX.jsx(SelectEdit, { label: "Stay awake for downloads", value: config.downloadInhibitMode || "always", options: downloadInhibitOptions, onChange: (mode) => applyMode(setDownloadInhibitMode, mode) }), SP_JSX.jsx("div", { className: "pocknix-note", children: "Dims and powers off the OLED panel after input inactivity (including while staying awake for downloads), waking on any button, stick, or touch input." })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "FAN", children: [SP_JSX.jsx(SelectEdit, { label: "Fan Curve", value: config.fanMode, options: fanOptions(config), onChange: (mode) => applyMode(setFanMode, mode) }), activeCurve ? SP_JSX.jsx(FanCurveGraph, { points: parseCurve(activeCurve.curve), currentTemp: fan?.temp ?? null }) : null, SP_JSX.jsx("div", { className: "pocknix-note", children: fan && fan.temp !== null && fan.percent !== null ? `Now: ${fan.temp}°C, fan at ${fan.percent}%` : "Fan readout unavailable" }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: openEditor, disabled: !activeCurve, children: activeCurve?.factory ? "Customize this curve..." : "Edit this curve..." }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "STICKS", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", description: "Sets the resting position of both sticks as centre. Let go of the sticks first." + (config.stickCenters ? " Saved: " + config.stickCenters : ""), onClick: zeroSticks, children: "Zero stick centres" }) }), config.stickCenters && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: resetSticks, children: "Reset stick centres" }) })), stickMsg && SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: "12px", opacity: 0.8 }, children: stickMsg }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "STICK LEDS", children: [SP_JSX.jsx(SelectEdit, { label: "Effect", value: config.ledMode, options: ledEffectOptions, onChange: (mode) => applyLedMode(mode) }), ledColorRelevant && (SP_JSX.jsx(ColorPalette, { colors: ledColorPresets, value: config.ledColor, onChange: (hex) => applyLed(hex) }))] }), config.canBootAndroid && (SP_JSX.jsxs(DFL.PanelSection, { title: "DUAL BOOT", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", description: "Sets ROCKNIX ABL boot mode to Android and restarts the device.", onClick: handleBootAndroid, children: confirmAndroid ? "Tap again to confirm Reboot to Android" : "Reboot to Android" }) }), confirmAndroid && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setConfirmAndroid(false), children: "Cancel" }) })), androidMsg && SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: "12px", opacity: 0.8 }, children: androidMsg }) })] }))] }));
 }
 
 function cardSummary(card) {
@@ -1096,6 +1109,7 @@ function Content() {
     const load = SP_REACT.useCallback(async () => {
         try {
             const next = await getConfig();
+            window.__holodorCanBootAndroid = Boolean(next?.canBootAndroid);
             next.game = currentGame();
             next.selectedGame = next.game || null;
             savedTweaksSnapshot.current = JSON.stringify(next.tweaks);
@@ -1138,7 +1152,7 @@ function Content() {
     }, [!!config]);
     useDebouncedSave({ config, field: "tweaks", snapshot: savedTweaksSnapshot, save: saveTweaks, setConfig, onError: load });
     if (!config)
-        return SP_JSX.jsx(DFL.PanelSection, { title: "Pocknix Control", children: SP_JSX.jsx(DFL.Field, { label: message }) });
+        return SP_JSX.jsx(DFL.PanelSection, { title: "Holodor Control", children: SP_JSX.jsx(DFL.Field, { label: message }) });
     const tabContent = (content) => (SP_JSX.jsx("div", { className: "pocknix-control-tab-content", children: content }));
     return (SP_JSX.jsxs("div", { className: "pocknix-control-tabs", children: [SP_JSX.jsx("style", { children: styles }), SP_JSX.jsx(DFL.Tabs, { activeTab: tab, onShowTab: setTab, tabs: [
                     { id: "Games", title: tabIcons.Games, content: tabContent(SP_JSX.jsx(Games, { config: config, setConfig: setConfig })) },
@@ -1148,12 +1162,25 @@ function Content() {
                 ] })] }));
 }
 
-var index = definePlugin(() => ({
-    name: "Pocknix Control",
-    content: SP_JSX.jsx(Content, {}),
-    icon: SP_JSX.jsx("div", { style: { fontWeight: 700 }, children: "P" }),
-    alwaysRender: true,
-}));
+var index = definePlugin(() => {
+    const win = window;
+    win.__holodorRebootToAndroid = rebootToAndroid;
+    getConfig()
+        .then((cfg) => {
+        win.__holodorCanBootAndroid = Boolean(cfg?.canBootAndroid);
+    })
+        .catch(() => { });
+    return {
+        name: "Holodor Control",
+        content: SP_JSX.jsx(Content, {}),
+        icon: SP_JSX.jsx("div", { style: { fontWeight: 700 }, children: "H" }),
+        alwaysRender: true,
+        onDismount() {
+            delete win.__holodorCanBootAndroid;
+            delete win.__holodorRebootToAndroid;
+        },
+    };
+});
 
 export { index as default };
 //# sourceMappingURL=index.js.map

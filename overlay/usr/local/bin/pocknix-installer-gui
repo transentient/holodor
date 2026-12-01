@@ -33,10 +33,27 @@ RESTORE_CLI="/usr/local/bin/pocknix-restore-stock-abl"
 [ -r /usr/lib/pocknix/device.conf ] && . /usr/lib/pocknix/device.conf
 [ -r /etc/pocknix/device.conf ] && . /etc/pocknix/device.conf
 DEVICE="${POCKNIX_INTERNAL_DISK:-/dev/sda}"
+SOC_UC="${POCKNIX_SOC:-sm8750}"; SOC_UC="${SOC_UC^^}"
+MODEL_NAME="this device"
+if [ -r /sys/firmware/devicetree/base/model ]; then
+  _m="$(tr -d '\0' < /sys/firmware/devicetree/base/model 2>/dev/null || true)"
+  [ -n "$_m" ] && MODEL_NAME="$_m"
+fi
 
 command -v kdialog >/dev/null 2>&1 || { echo "kdialog not installed" >&2; exit 1; }
 # qdbus drives the progress dialog (Arch names the Qt6 binary qdbus6; ships in qt6-tools).
 QDBUS="$(command -v qdbus6 || command -v qdbus || true)"
+
+# Hold a user-runtime keepawake marker for the whole lifetime of Holodor Installer (including the
+# post-install "Power off / Close" dialog) so pocknix-powerd never idle-blanks the OLED while the
+# user is reading prompts or returning to an unattended completed install.
+KEEPAWAKE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+KEEPAWAKE_FILE=""
+if [ -d "$KEEPAWAKE_DIR" ] && [ -w "$KEEPAWAKE_DIR" ]; then
+  KEEPAWAKE_FILE="${KEEPAWAKE_DIR}/pocknix-display-keepawake"
+  : > "$KEEPAWAKE_FILE" 2>/dev/null || KEEPAWAKE_FILE=""
+  [ -n "$KEEPAWAKE_FILE" ] && trap 'rm -f "$KEEPAWAKE_FILE"' EXIT
+fi
 
 # kdialog does not wrap long single-line messages on the 1080-wide portrait panel: fold at 64 cols.
 wrap64() { printf '%s' "$1" | fold -s -w 64; }
@@ -45,20 +62,84 @@ gui_info() { kdialog --title "$TITLE" --msgbox "$(wrap64 "$1")" || true; }
 
 val() { sed -n "s/^$2=//p" <<<"$1" | head -1; }   # val "$info" key
 
-# Busy dialog around a privileged CLI run. The CLI's output is too sparse to drive a percentage,
-# so the bar is made indeterminate (Qt range 0..0). $ref is "service path" — two words, unquoted
-# on purpose. Output goes to $LOG for the failure dialogs.
+# Busy dialog around a privileged CLI run. Drives determinate progress (0..100%) and live
+# GB/status updates during pocknix-install-internal while keeping the display awake.
 run_busy() {
-  local label="$1" ref rc=0; shift
+  local label="$1" ref rc=0 pid start_ts now_ts elapsed_s mins secs root_used_mb rmnt dst_used_mb pct step_txt; shift
+  : >"$LOG"
   ref=$(kdialog --title "$TITLE" --progressbar "$label" 100)
   [ -n "$QDBUS" ] && $QDBUS $ref Set "" maximum 0 >/dev/null 2>&1 || true
-  pkexec "$@" >"$LOG" 2>&1 || rc=$?
+  start_ts=$(date +%s)
+  root_used_mb=$(df -BM --output=used / 2>/dev/null | awk 'NR==2 {gsub("M",""); print int($1)}' || echo 0)
+  [ "${root_used_mb:-0}" -gt 0 ] || root_used_mb=8192
+  pkexec "$@" >"$LOG" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1
+    kill -0 "$pid" 2>/dev/null || break
+    now_ts=$(date +%s)
+    elapsed_s=$(( now_ts - start_ts ))
+    mins=$(( elapsed_s / 60 ))
+    secs=$(( elapsed_s % 60 ))
+    if [ $(( elapsed_s % 10 )) -eq 0 ]; then
+      busctl --user call org.freedesktop.ScreenSaver /org/freedesktop/ScreenSaver \
+        org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1 || true
+    fi
+    [ -n "$QDBUS" ] || continue
+    step_txt=""
+    if grep -q "Syncing filesystems" "$LOG" 2>/dev/null; then
+      $QDBUS $ref Set "" maximum 100 >/dev/null 2>&1 || true
+      $QDBUS $ref Set "" value 98 >/dev/null 2>&1 || true
+      step_txt=$(printf "%s\n[4/4] Syncing filesystems to internal storage... (%dm %02ds)" "$label" "$mins" "$secs")
+    elif grep -q "Cloning rootfs" "$LOG" 2>/dev/null; then
+      rmnt=$(cat /run/pocknix-install-rmnt 2>/dev/null || true)
+      dst_used_mb=0
+      if [ -n "$rmnt" ] && [ -d "$rmnt" ]; then
+        dst_used_mb=$(df -BM --output=used "$rmnt" 2>/dev/null | awk 'NR==2 {gsub("M",""); print int($1)}' || echo 0)
+      fi
+      pct=$(( dst_used_mb * 80 / root_used_mb + 15 ))
+      [ "$pct" -lt 15 ] && pct=15
+      [ "$pct" -gt 96 ] && pct=96
+      $QDBUS $ref Set "" maximum 100 >/dev/null 2>&1 || true
+      $QDBUS $ref Set "" value "$pct" >/dev/null 2>&1 || true
+      step_txt=$(awk -v l="$label" -v d="$dst_used_mb" -v r="$root_used_mb" -v p="$pct" -v m="$mins" -v s="$secs" \
+        'BEGIN { printf "%s\n[4/4] Cloning system: %.1f / %.1f GB (%d%%) -- %dm %02ds elapsed", l, d/1024.0, r/1024.0, p, m, s }')
+    elif grep -q "Copying boot files" "$LOG" 2>/dev/null; then
+      $QDBUS $ref Set "" maximum 100 >/dev/null 2>&1 || true
+      $QDBUS $ref Set "" value 12 >/dev/null 2>&1 || true
+      step_txt=$(printf "%s\n[3/4] Copying boot files (KERNEL + DTB)... (%dm %02ds)" "$label" "$mins" "$secs")
+    elif grep -q "Formatting boot" "$LOG" 2>/dev/null; then
+      $QDBUS $ref Set "" maximum 100 >/dev/null 2>&1 || true
+      $QDBUS $ref Set "" value 8 >/dev/null 2>&1 || true
+      step_txt=$(printf "%s\n[2/4] Formatting internal boot + root partitions... (%dm %02ds)" "$label" "$mins" "$secs")
+    elif grep -q "Repartitioning" "$LOG" 2>/dev/null; then
+      $QDBUS $ref Set "" maximum 100 >/dev/null 2>&1 || true
+      $QDBUS $ref Set "" value 4 >/dev/null 2>&1 || true
+      step_txt=$(printf "%s\n[1/4] Repartitioning internal storage... (%dm %02ds)" "$label" "$mins" "$secs")
+    fi
+    if [ -n "$step_txt" ]; then
+      $QDBUS $ref setLabelText "$step_txt" >/dev/null 2>&1 || true
+    fi
+  done
+  wait "$pid" || rc=$?
   [ -n "$QDBUS" ] && $QDBUS $ref close >/dev/null 2>&1 || true
   return $rc
 }
 
 offer_poweroff() {
-  if kdialog --title "$TITLE" --yes-label "Power off" --no-label "Close" --yesno "$1"; then
+  local ka_pid rc=0
+  (
+    while :; do
+      busctl --user --timeout=2 call org.freedesktop.ScreenSaver /org/freedesktop/ScreenSaver \
+        org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1 || true
+      sleep 15
+    done
+  ) &
+  ka_pid=$!
+  kdialog --title "$TITLE" --yes-label "Power off" --no-label "Close" --yesno "$1" || rc=$?
+  kill "$ka_pid" 2>/dev/null || true
+  wait "$ka_pid" 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
     systemctl poweroff
   fi
 }
@@ -66,7 +147,7 @@ offer_poweroff() {
 # --- FRP (Android factory-reset protection) ----------------------------------------------------
 # Returns the CLI flag to pass (--clear-frp / --keep-frp) for a userdata-wiping action, after
 # asking the user when the marker is set. Empty marker = nothing to ask, no flag.
-FRP_TEXT="<b>Android has a Google account or screen lock marker</b> (factory reset protection).<br/><br/>After this step Android is factory-reset. With the marker left in place, Android would ask for the old Google account on its next start, and the Odin 3's setup screen cannot accept it, which locks Android out.<br/><br/>Clearing the marker writes zeros to a 512 KB partition and changes nothing else. <b>Recommended.</b>"
+FRP_TEXT="<b>Android has a Google account or screen lock marker</b> (factory reset protection).<br/><br/>After this step Android is factory-reset. With the marker left in place, Android would ask for the old Google account on its next start, and ${MODEL_NAME}'s setup screen may not accept it, which locks Android out.<br/><br/>Clearing the marker writes zeros to a 512 KB partition and changes nothing else. <b>Recommended.</b>"
 frp_flag() {
   local info="$1"
   [ "$(val "$info" frp)" = populated ] || { echo ""; return; }
@@ -87,9 +168,9 @@ fix_lock_flow() {
     *) gui_die "Could not read the frp partition (details in ${LOG})." ;;
   esac
   kdialog --title "$TITLE" --yes-label "Clear it" --no-label "Cancel" --warningyesno \
-    "<b>Fix Android setup lock.</b><br/><br/>Android's factory-reset-protection marker is set. If Android greets you with \"Factory reset this device\" and nothing else, this is why: the Odin 3's setup screen cannot take the old Google account.<br/><br/>Clearing the marker writes zeros to a 512 KB partition. Android then sets up normally. Nothing else changes." \
+    "<b>Fix Android setup lock.</b><br/><br/>Android's factory-reset-protection marker is set. If Android greets you with \"Factory reset this device\" and nothing else, this is why: ${MODEL_NAME}'s setup screen cannot take the old Google account.<br/><br/>Clearing the marker writes zeros to a 512 KB partition. Android then sets up normally. Nothing else changes." \
     || return
-  run_busy "Clearing the marker…" "$FRP_CLI" --yes || gui_die "Could not clear the marker (details in ${LOG})."
+  run_busy "Clearing the marker..." "$FRP_CLI" --yes || gui_die "Could not clear the marker (details in ${LOG})."
   gui_info "<b>Done.</b> Android will set up normally on its next start.<br/><br/>Power off, then boot Android from the bootloader menu (hold Volume Down while powering on, choose boot mode Android)."
 }
 
@@ -102,7 +183,7 @@ restore_stock_flow() {
   if [ -z "$dir" ] || [ "$dir" = none ]; then
     reasons=$(sed -n 's/^reason=/• /p' <<<"$found" | head -4 | sed 's/$/<br\/>/' | tr -d '\n')
     kdialog --title "$TITLE" --yes-label "Browse for it" --no-label "Cancel" --warningyesno \
-      "<b>No usable stock bootloader backup found.</b><br/><br/>Holodor looks on the SD card (rocknix_abl/abl_a.img and abl_b.img, also in a rocknix_abl/SM8750 subfolder as the ArmadaOS and ROCKNIX kits write it), in the internal install, in the internal boot partition, and on any plugged-in USB drive.<br/><br/>${reasons:-}<br/>If the two files are on your PC or on an ArmadaOS/ROCKNIX card, copy them into the rocknix_abl folder on this SD card, or onto a USB drive, and try again. You can also point Holodor at the folder now. A backup taken after a bootloader flash is the ROCKNIX bootloader, not stock, and is refused." \
+      "<b>No usable stock bootloader backup found.</b><br/><br/>Holodor looks on the SD card (holodor_abl/abl_a.img and abl_b.img, also in rocknix_abl[/<tt>${SOC_UC}</tt>] as the ArmadaOS and ROCKNIX kits write it), in the internal install, in the internal boot partition, and on any plugged-in USB drive.<br/><br/>${reasons:-}<br/>If the two files are on your PC or on an ArmadaOS/ROCKNIX card, copy them into the holodor_abl folder on this SD card, or onto a USB drive, and try again. You can also point Holodor at the folder now. A backup taken after a bootloader flash is the OpenABL/ROCKNIX bootloader, not stock, and is refused." \
       || return
     pick=$(kdialog --title "$TITLE" --getexistingdirectory /run/media 2>/dev/null || true)
     [ -n "$pick" ] || return
@@ -121,10 +202,10 @@ restore_stock_flow() {
         || return ;;
   esac
   kdialog --title "$TITLE" --yes-label "Restore stock bootloader" --no-label "Cancel" --warningyesno \
-    "<b>Put the stock AYN bootloader back?</b><br/><br/>Backup found: <tt>${dir}</tt><br/>abl_a $(val "$found" abl_a_sha256)…  abl_b $(val "$found" abl_b_sha256)…<br/><br/>This replaces the ROCKNIX boot menu on both slots. Afterwards the device boots <b>straight into Android</b>; Holodor (SD or internal) cannot boot until you run flash_abl.sh from Android again.<br/><br/>Do this only after you have booted Android once and seen it work. Android's factory-reset-protection marker is cleared first, so Android cannot lock you out with the menu gone.<br/><br/>Each write is checked by reading it back." \
+    "<b>Put the stock bootloader back?</b><br/><br/>Backup found: <tt>${dir}</tt><br/>abl_a $(val "$found" abl_a_sha256)...  abl_b $(val "$found" abl_b_sha256)...<br/><br/>This replaces the OpenABL boot menu on both slots. Afterwards the device boots <b>straight into Android</b>; Holodor (SD or internal) cannot boot until you run flash_abl.sh from Android again.<br/><br/>Do this only after you have booted Android once and seen it work. Android's factory-reset-protection marker is cleared first, so Android cannot lock you out with the menu gone.<br/><br/>Each write is checked by reading it back." \
     || return
-  run_busy "Restoring the stock bootloader…" "$RESTORE_CLI" --yes "${from[@]}" \
-    || gui_die "Restore failed (details in ${LOG}).<br/><br/>Do not power off yet: run this again. If it keeps failing, boot Android and run flash_abl.sh from the rocknix_abl folder to keep the ROCKNIX menu."
+  run_busy "Restoring the stock bootloader..." "$RESTORE_CLI" --yes "${from[@]}" \
+    || gui_die "Restore failed (details in ${LOG}).<br/><br/>Do not power off yet: run this again. If it keeps failing, boot Android and run flash_abl.sh from the holodor_abl folder to keep the OpenABL menu."
   offer_poweroff "<b>Stock bootloader restored</b> on both slots and verified.<br/><br/>Power off, take the SD card out, power on: Android starts. (On an unlocked bootloader a red \"device is corrupt\" screen may appear; if it restarts by itself, a short tap of the power button continues.)"
 }
 
@@ -149,7 +230,7 @@ install_flow() {
 
   bk=""
   [ "$(val "$info" abl_backup)" = found ] \
-    || bk="<br/><br/>⚠️ <b>No stock bootloader backup was found on the SD card.</b> The install still works, but the copy you made on your PC (or the one in rocknix_abl/SM8750 on your ArmadaOS or ROCKNIX card) is then your only way back to a stock bootloader. To keep one on the device, cancel, copy abl_a.img and abl_b.img into the rocknix_abl folder on this SD card (or run backup_abl.sh from Android with this card inserted), then come back."
+    || bk="<br/><br/>⚠️ <b>No stock bootloader backup was found on the SD card.</b> The install still works, but the copy you made on your PC (or the one in rocknix_abl/${SOC_UC} on your ArmadaOS or ROCKNIX card) is then your only way back to a stock bootloader. To keep one on the device, cancel, copy abl_a.img and abl_b.img into the holodor_abl folder on this SD card (or run backup_abl.sh from Android with this card inserted), then come back."
   kdialog --title "$TITLE" --warningcontinuecancel \
     "<b>Install Holodor to internal storage, alongside Android?</b><br/><br/>This <b>factory-resets Android</b>: its apps and data are lost; Android itself stays bootable.<br/>The SD card and the bootloader are not touched.${bk}" \
     || exit 0
@@ -163,10 +244,10 @@ install_flow() {
     || exit 0
 
   # shellcheck disable=SC2086  # $frp is one optional flag
-  run_busy "Installing Holodor to internal storage — do not power off…" \
+  run_busy "Installing Holodor to internal storage -- do not power off..." \
       "$INSTALL_CLI" --yes --userdata-gib "$ud" $frp \
     || gui_die "Install failed (details in ${LOG}).<br/><br/>If internal storage was modified, do NOT boot it — boot this SD card again and re-run this installer to finish. The SD card is untouched and Android is not needed."
-  offer_poweroff "<b>Install complete.</b><br/><br/>Power off, remove the SD card, then power on — Holodor boots from internal storage. Keep the SD card: it is your rescue system.<br/><br/>Android is still there: hold Volume Down while powering on and choose boot mode Android."
+  offer_poweroff "<b>Install complete.</b><br/><br/>1) Unplug any USB-C charging cable first.<br/>2) Tap <b>Power off</b> and wait for the screen to turn off.<br/>3) Remove the SD card, then press Power — Holodor boots from internal storage.<br/><br/>Keep the SD card as your rescue system. Android is still there via the bootloader menu (hold Volume Down at power-on)."
 }
 
 # Replace whatever Linux install sits after Android's userdata with the system running now.
@@ -179,14 +260,14 @@ replace_flow() {
     || gui_die "<b>The space used by ${what} is too small for Holodor</b> (${gib} GB after Android).<br/><br/>Remove that install from the bootloader menu first (its uninstall option gives the space back to Android), then install Holodor fresh and choose a smaller size for Android."
   bk=""
   [ "$(val "$info" abl_backup)" = found ] \
-    || bk="<br/><br/>⚠️ <b>No stock bootloader backup was found on the SD card.</b> Holodor can still be installed, but keep the backup you made when you first flashed the bootloader (on your PC, or in rocknix_abl/SM8750 on your ArmadaOS or ROCKNIX card). Copy abl_a.img and abl_b.img into the rocknix_abl folder on this SD card to keep one on the device."
+    || bk="<br/><br/>⚠️ <b>No stock bootloader backup was found on the SD card.</b> Holodor can still be installed, but keep the backup you made when you first flashed the bootloader (on your PC, or in rocknix_abl/${SOC_UC} on your ArmadaOS or ROCKNIX card). Copy abl_a.img and abl_b.img into the holodor_abl folder on this SD card to keep one on the device."
   kdialog --title "$TITLE" --yes-label "Replace with Holodor" --no-label "Cancel" --warningyesno \
     "<b>Replace ${what} with Holodor?</b><br/><br/>After Android: <b>${what}</b> (${names}, ${gib} GB). Holodor takes exactly that space.<br/>Everything in ${what} is erased.<br/><b>Android is not touched</b>: not resized, not reset.${bk}" \
     || exit 0
-  run_busy "Replacing ${what} with Holodor — do not power off…" \
+  run_busy "Replacing ${what} with Holodor -- do not power off..." \
       "$INSTALL_CLI" --yes --replace \
     || gui_die "Install failed (details in ${LOG}).<br/><br/>If internal storage was modified, do NOT boot it — boot this SD card again and re-run this installer to finish. The SD card is untouched and Android is not needed."
-  offer_poweroff "<b>Install complete.</b><br/><br/>Power off, remove the SD card, then power on — Holodor boots from internal storage. Keep the SD card: it is your rescue system.<br/><br/>Android is still there, exactly as it was: hold Volume Down while powering on and choose boot mode Android."
+  offer_poweroff "<b>Install complete.</b><br/><br/>1) Unplug any USB-C charging cable first.<br/>2) Tap <b>Power off</b> and wait for the screen to turn off.<br/>3) Remove the SD card, then press Power — Holodor boots from internal storage.<br/><br/>Keep the SD card as your rescue system. Android is still there, untouched (hold Volume Down at power-on)."
 }
 
 remove_flow() {
@@ -196,12 +277,12 @@ remove_flow() {
     || exit 0
   frp=$(frp_flag "$info")
   # shellcheck disable=SC2086
-  run_busy "Removing Holodor from internal storage — do not power off…" \
+  run_busy "Removing Holodor from internal storage -- do not power off..." \
       "$UNINSTALL_CLI" --yes $frp \
     || gui_die "Remove failed (details in ${LOG})."
 }
 after_remove_msg() {
-  offer_poweroff "<b>Holodor removed.</b> Android has the full internal storage again (it factory-resets on its next boot).<br/><br/><b>Next:</b> power off, remove the SD card, boot Android and let it set up. Once you have seen Android work, boot this SD card again and choose <b>Restore stock bootloader</b> if you want the ROCKNIX boot menu gone too."
+  offer_poweroff "<b>Holodor removed.</b> Android has the full internal storage again (it factory-resets on its next boot) and OpenABL is set to boot Android.<br/><br/><b>Next:</b> power off, remove the SD card, and power on to let Android set up. Once you have seen Android work, insert this SD card, hold Volume Down while powering on to boot the SD card from OpenABL, and choose <b>Restore stock bootloader</b> if you want the boot menu gone too."
 }
 
 manage_flow() {
@@ -219,7 +300,7 @@ manage_flow() {
       fixlock "Fix Android setup lock") || exit 0
     case "$choice" in
       finish) remove_flow "$info"; after_remove_msg ;;
-      enable) run_busy "Re-enabling internal boot…" "$UNINSTALL_CLI" --enable-boot --yes \
+      enable) run_busy "Re-enabling internal boot..." "$UNINSTALL_CLI" --enable-boot --yes \
                 || gui_die "Re-enable failed (details in ${LOG})."
               offer_poweroff "<b>Internal boot re-enabled.</b><br/><br/>Power off, remove the SD card, then power on — internal Holodor boots again." ;;
       restore) restore_stock_flow ;;
@@ -248,7 +329,7 @@ internal_boot_flow() {
   kdialog --title "$TITLE" --yes-label "Disable internal boot" --no-label "Cancel" --warningyesno \
     "<b>Holodor is running from internal storage.</b><br/><br/>To remove it and give the storage back to Android:<br/>1. <b>Disable internal boot</b> (nothing else is touched, and it can be re-enabled later).<br/>2. Power off and insert the Holodor SD card.<br/>3. Boot the SD and open ${TITLE} again to finish.<br/><br/>Without the SD card the device boots Android after this step." \
     || exit 0
-  run_busy "Disabling internal boot…" "$UNINSTALL_CLI" --disable-boot --yes \
+  run_busy "Disabling internal boot..." "$UNINSTALL_CLI" --disable-boot --yes \
     || gui_die "Could not disable internal boot (details in ${LOG})."
   offer_poweroff "<b>Internal boot disabled.</b><br/><br/>Power off, then boot the Holodor SD card and open ${TITLE} again to finish the removal (or to re-enable internal boot)."
 }
@@ -281,7 +362,7 @@ case "$(val "$info" mode)" in
       *)       what="another Linux system" ;;
     esac
     [ "$(val "$info" tail_kind)" = unknown ] && [ -z "$(val "$info" tail_names)" ] \
-      && gui_die "Internal storage does not look like an Odin 3 with Android (no single userdata partition). Nothing was changed. Details in ${LOG}."
+      && gui_die "Internal storage does not look like ${MODEL_NAME} with Android (no single userdata partition). Nothing was changed. Details in ${LOG}."
     choice=$(kdialog --title "$TITLE" --menu "<b>Internal storage has ${what}</b> ($(val "$info" tail_gib) GB after Android).<br/>Holodor is running from the SD card. What would you like to do?" \
       replace "Put Holodor there, replacing ${what} (Android is not touched)" \
       fixlock "Fix Android setup lock (\"Factory reset this device\" screen)" \

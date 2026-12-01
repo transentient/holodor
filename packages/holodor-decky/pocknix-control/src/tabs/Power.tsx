@@ -1,7 +1,7 @@
 import { ButtonItem, PanelSection, PanelSectionRow, ToggleField, showModal } from "@decky/ui";
 import { useEffect, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { getFanStatus, rebootToAndroid, setBypassCharging, setDownloadInhibitMode, setFanMode, setLavdMode, setPowerMode, setChargeLimit, setLedColor, setLedMode, zeroStickCenters, resetStickCenters } from "../backend";
+import { getFanStatus, rebootToAndroid, setBypassCharging, setDownloadInhibitMode, setFanMode, setLavdMode, setOledIdleMode, setPowerMode, setChargeLimit, setLedColor, setLedMode, zeroStickCenters, resetStickCenters } from "../backend";
 import { FanCurveGraph } from "../components/FanCurveGraph";
 import { FanCurveModal } from "../components/FanCurveModal";
 import { ColorPalette, SelectEdit } from "../components/widgets";
@@ -44,6 +44,12 @@ const downloadInhibitOptions = [
   { data: "always", label: "Always (also on battery)" },
   { data: "plugged", label: "Only on charger" },
   { data: "never", label: "Never" },
+];
+const oledIdleOptions = [
+  { data: "default", label: "Default (3m dim, 5m screen off)" },
+  { data: "aggressive", label: "Aggressive (1m dim, 2m screen off)" },
+  { data: "relaxed", label: "Relaxed (5m dim, 10m screen off)" },
+  { data: "off", label: "Off" },
 ];
 const lavdOptions = [
   { data: "autopilot", label: "Autopilot" },
@@ -119,7 +125,7 @@ export function Power({ config, setConfig, reload }: {
   const applyMode = async (setter: (mode: string) => Promise<Config>, mode: string) => {
     try {
       const next = await setter(mode);
-      setConfig((current) => (current ? { ...current, fanMode: next.fanMode, fanCurves: next.fanCurves, powerMode: next.powerMode, lavdMode: next.lavdMode, downloadInhibitMode: next.downloadInhibitMode } : current));
+      setConfig((current) => (current ? { ...current, fanMode: next.fanMode, fanCurves: next.fanCurves, powerMode: next.powerMode, lavdMode: next.lavdMode, downloadInhibitMode: next.downloadInhibitMode, oledIdleMode: next.oledIdleMode } : current));
     } catch (error) {
       reload();
     }
@@ -172,10 +178,11 @@ export function Power({ config, setConfig, reload }: {
         )}
         <SelectEdit label="CPU Scheduler" value={config.lavdMode} options={lavdOptions} onChange={(mode) => applyMode(setLavdMode, mode)} />
       </PanelSection>
-      <PanelSection title="DOWNLOADS">
+      <PanelSection title="DOWNLOADS & DISPLAY">
+        <SelectEdit label="OLED Burn-In Protection" value={config.oledIdleMode || "default"} options={oledIdleOptions} onChange={(mode) => applyMode(setOledIdleMode, mode)} />
         <SelectEdit label="Stay awake for downloads" value={config.downloadInhibitMode || "always"} options={downloadInhibitOptions} onChange={(mode) => applyMode(setDownloadInhibitMode, mode)} />
         <div className="pocknix-note">
-          A download that is interrupted by sleep does not resume on its own. While one is running and this is on, the device stays awake and the power button will not put it to sleep. Below 5% on battery it powers off regardless.
+          Dims and powers off the OLED panel after input inactivity (including while staying awake for downloads), waking on any button, stick, or touch input.
         </div>
       </PanelSection>
       <PanelSection title="FAN">

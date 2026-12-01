@@ -35,3 +35,11 @@
 	trigger-left-deadzone = <100>;
 	trigger-right-deadzone = <100>;
 };
+
+&spk_amp_l {
+	firmware-name = "qcom/sm8550/retroid/rpnova/aw883xx_acf.bin";
+};
+
+&spk_amp_r {
+	firmware-name = "qcom/sm8550/retroid/rpnova/aw883xx_acf.bin";
+};

@@ -18,6 +18,7 @@
 # Guards: physical console (tty1) only, NOT over SSH or other VTs. Escape hatch: `touch ~/.no-steam`
 # to get a plain shell on tty1 for debugging.
 if [ "$(tty)" = "/dev/tty1" ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "${HOME}/.no-steam" ]; then
+  trap 'exit 0' TERM HUP INT
   POCKNIX_STATE="${XDG_STATE_HOME:-${HOME}/.local/state}/pocknix-session"
   # tty1 is what shows in the gap between compositors (session switch / crash), so keep it BLANK:
   # hide the cursor + clear before every launch, and send session output to a log, not the console
@@ -25,10 +26,20 @@ if [ "$(tty)" = "/dev/tty1" ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "${HOME}
   # cursor is restored on the drop-to-shell path so debugging stays usable.
   POCKNIX_SESSION_LOG="${HOME}/pocknix-session.log"
   pocknix_fastfails=0
+  pocknix_boot_handoff=1
   while true; do
     POCKNIX_SESSION="$(cat "${POCKNIX_STATE}" 2>/dev/null || echo gamescope)"
     pocknix_start="$(date +%s)"
-    printf '\033[?25l\033[2J\033[H'
+    # Keep tty1/fb0 logo intact on initial Gamescope boot (when Steam is already
+    # installed and pocknix-cutscene-wait blitted frame-34.png into /dev/fb0);
+    # clear tty1 on seedless first-boot, Desktop mode, and session switches.
+    if [ "${pocknix_boot_handoff}" -eq 1 ] && [ "${POCKNIX_SESSION}" = "gamescope" ] && \
+       [ -x "${HOME}/.local/share/Steam/steamrtarm64/steam" ]; then
+      printf '\033[?25l'
+    else
+      [ "${pocknix_boot_handoff}" -eq 0 ] && python3 -c 'import fcntl; fcntl.ioctl(0, 0x4B3A, 0)' 2>/dev/null || true
+      printf '\033[?25l\033[2J\033[H'
+    fi
     # Splash handoff: the boot splash (root's plymouth-quit.service, held by
     # pocknix-cutscene-wait) is released the moment this flag appears, so login and
     # systemd --user ran under the logo instead of on a black panel. Then wait for plymouthd
@@ -43,18 +54,33 @@ if [ "$(tty)" = "/dev/tty1" ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "${HOME}
     while pidof plymouthd >/dev/null 2>&1 && [ "${pocknix_i}" -lt 150 ]; do
       sleep 0.1; pocknix_i=$(( pocknix_i + 1 ))
     done
-    # plymouthd re-shows the console cursor on exit: hide it again, and clear.
-    printf '\033[?25l\033[2J\033[H'
+    # plymouthd re-shows the console cursor on exit: hide it again (and clear
+    # unless we are holding the Holodor logo in /dev/fb0 across Steam startup).
+    if [ "${pocknix_boot_handoff}" -eq 1 ] && [ "${POCKNIX_SESSION}" = "gamescope" ] && \
+       [ -x "${HOME}/.local/share/Steam/steamrtarm64/steam" ]; then
+      printf '\033[?25l'
+    else
+      [ "${pocknix_boot_handoff}" -eq 0 ] && python3 -c 'import fcntl; fcntl.ioctl(0, 0x4B3A, 0)' 2>/dev/null || true
+      printf '\033[?25l\033[2J\033[H'
+    fi
+    pocknix_boot_handoff=0
     case "${POCKNIX_SESSION}" in
       plasma|desktop) command -v pocknix-desktop >/dev/null 2>&1 && pocknix-desktop >"${POCKNIX_SESSION_LOG}" 2>&1 ;;
       *)              command -v pocknix-steam   >/dev/null 2>&1 && pocknix-steam   >"${POCKNIX_SESSION_LOG}" 2>&1 ;;
     esac
+    # If the system is shutting down or rebooting, do NOT restore KD_TEXT or
+    # relaunch the session — let plymouth-reboot/poweroff own tty1 silently.
+    if [ "$(systemctl is-system-running 2>/dev/null)" = "stopping" ] || \
+       systemctl list-jobs 2>/dev/null | grep -qE 'reboot|poweroff|halt|shutdown'; then
+      exit 0
+    fi
     # A session that exits in <5s is almost certainly broken (missing stack, crash). Tolerate the
     # odd quick exit, but if it happens 3x in a row drop to a shell instead of hot-looping.
     if [ "$(( $(date +%s) - pocknix_start ))" -lt 5 ]; then
       pocknix_fastfails="$(( pocknix_fastfails + 1 ))"
       if [ "${pocknix_fastfails}" -ge 3 ]; then
-        # Reveal the console.
+        # Reveal the console (restore KD_TEXT in case plymouth retained splash).
+        python3 -c 'import fcntl; fcntl.ioctl(0, 0x4B3A, 0)' 2>/dev/null || true
         printf '\033[?25h'
         echo "pocknix: session '${POCKNIX_SESSION}' keeps exiting immediately — dropping to a shell." >&2
         echo "        (fix it, then re-login; or 'touch ~/.no-steam' to stay at a shell.)" >&2
@@ -65,6 +91,7 @@ if [ "$(tty)" = "/dev/tty1" ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "${HOME}
       pocknix_fastfails=0
     fi
   done
+  python3 -c 'import fcntl; fcntl.ioctl(0, 0x4B3A, 0)' 2>/dev/null || true
   printf '\033[?25h'
 fi
 

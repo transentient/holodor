@@ -20,6 +20,7 @@ export function Content() {
   const load = useCallback(async () => {
     try {
       const next = await getConfig();
+      (window as any).__holodorCanBootAndroid = Boolean(next?.canBootAndroid);
       next.game = currentGame();
       next.selectedGame = next.game || null;
       savedTweaksSnapshot.current = JSON.stringify(next.tweaks);
@@ -56,7 +57,7 @@ export function Content() {
   }, [!!config]);
   useDebouncedSave({ config, field: "tweaks", snapshot: savedTweaksSnapshot, save: saveTweaks, setConfig, onError: load });
 
-  if (!config) return <PanelSection title="Pocknix Control"><Field label={message} /></PanelSection>;
+  if (!config) return <PanelSection title="Holodor Control"><Field label={message} /></PanelSection>;
 
   const tabContent = (content: ReactNode) => (
     <div className="pocknix-control-tab-content">{content}</div>

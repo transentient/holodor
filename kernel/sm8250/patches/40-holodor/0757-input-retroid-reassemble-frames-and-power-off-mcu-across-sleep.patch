@@ -11,8 +11,8 @@ screen blanks, cutting power to the MCU and all 4 Hall-effect sensors.
 With this patch and leds-htr3212 PM ops, vreg_mcu_3v3 reaches 0 use_count
 in s2idle and turns off completely.
 ---
---- a/drivers/input/joystick/retroid.c
-+++ b/drivers/input/joystick/retroid.c
+--- a/drivers/input/joystick/retroid.c	2026-11-22 11:09:34.236592488 +0900
++++ b/drivers/input/joystick/retroid.c	2026-11-22 11:11:25.318868797 +0900
 @@ -9,6 +9,7 @@
   *
   */
@@ -59,7 +59,7 @@ in s2idle and turns off completely.
  		}                                                             \
  	} while (0)
  
-@@ -61,10 +74,21 @@
+@@ -61,11 +74,22 @@
  	struct gpio_desc *boot_gpio;
  	struct gpio_desc *enable_gpio;
  	struct gpio_desc *reset_gpio;
@@ -76,11 +76,26 @@ in s2idle and turns off completely.
 +	u8 rx_buf[RX_BUF_LEN];
 +	size_t rx_len;
  };
-+
-+static const u8 frame_header[] = { 0xA5, 0xD3, 0x5A, 0x3D };
  
++static const u8 frame_header[] = { 0xA5, 0xD3, 0x5A, 0x3D };
++
  static bool rumble_enable = true;
  module_param(rumble_enable, bool, 0660);
+ 
+@@ -81,11 +105,11 @@
+ static int update_params=0;
+ 
+ static int trigger_left_max=0x610;
+-static int trigger_left_deadzone=0x0;
++static int trigger_left_deadzone=100;
+ static int trigger_left_antideadzone=0x0;
+ 
+ static int trigger_right_max=0x610;
+-static int trigger_right_deadzone=0x0;
++static int trigger_right_deadzone=100;
+ static int trigger_right_antideadzone=0x0;
+ 
+ static int axis_leftx_min=-0x580;
 @@ -184,7 +208,7 @@
  	return ret;
  }
@@ -90,7 +105,7 @@ in s2idle and turns off completely.
  {
  	gamepad_serdev_write_seq(serdev, 0xA5, 0xD3, 0x5A, 0x3D, 0x0, 0x1, 0x2,
  				 0x0, 0x7, 0x1, 0x5);
-@@ -204,6 +228,153 @@
+@@ -204,6 +228,160 @@
  	gamepad_serdev_write_seq(serdev, 0xA5, 0xD3, 0x5A, 0x3D, 0x5, 0x1, 0x1,
  				 0x0, 0x2, 0x7);
  	msleep(100);
@@ -125,7 +140,13 @@ in s2idle and turns off completely.
 +
 +static void gamepad_vdd_cleanup(void *data)
 +{
-+	gamepad_vdd_disable(data);
++	struct gamepad_device *dev = data;
++
++	if (dev->enable_gpio)
++		gpiod_set_value_cansleep(dev->enable_gpio, 0);
++	if (dev->reset_gpio)
++		gpiod_set_value_cansleep(dev->reset_gpio, 0);
++	gamepad_vdd_disable(dev);
 +}
 +
 +/*
@@ -160,7 +181,7 @@ in s2idle and turns off completely.
 +	if (dev->reset_gpio)
 +		gpiod_set_value_cansleep(dev->reset_gpio, 1);
 +
-+	msleep(100);
++	msleep(150);
 +
 +	ret = gamepad_send_init_sequence(dev->serdev);
 +	if (ret)
@@ -188,9 +209,10 @@ in s2idle and turns off completely.
 +	if (!ret)
 +		return;
 +
-+	if (++dev->init_attempts < MCU_INIT_MAX_ATTEMPTS)
++	if (++dev->init_attempts < MCU_INIT_MAX_ATTEMPTS) {
++		dev_warn(dev->dev, "MCU init failed, retrying: %d\n", ret);
 +		schedule_delayed_work(&dev->init_work, msecs_to_jiffies(MCU_INIT_RETRY_MS));
-+	else
++	} else
 +		dev_err(dev->dev, "MCU init failed, giving up: %d\n", ret);
 +}
 +
@@ -244,7 +266,7 @@ in s2idle and turns off completely.
  }
  
  static void gamepad_mode_release_work(struct work_struct *work)
-@@ -218,9 +389,8 @@
+@@ -218,9 +396,8 @@
  static void gamepad_input_handler(struct gamepad_device *dev,
  				  struct gamepad_data *data)
  {
@@ -256,7 +278,7 @@ in s2idle and turns off completely.
  	int i;
  	struct input_dev *indev;
  
-@@ -228,48 +398,31 @@
+@@ -228,48 +405,31 @@
  	if (!indev)
  		return;
  
@@ -324,20 +346,18 @@ in s2idle and turns off completely.
  				input_report_key(indev, BTN_MODE, 1);
  				mod_delayed_work(system_wq,
  						 &dev->mode_release_work,
-@@ -277,18 +430,16 @@
+@@ -277,18 +437,16 @@
  			}
  			continue;
  		}
 -		input_report_key(indev, keymap[i], (current_states & BIT(i)));
--	}
--
++		input_report_key(indev, keymap[i], keys & BIT(i));
+ 	}
++	dev->prev_keys = keys;
+ 
 -	int16_t value;
 -
 -	value = (int16_t)(trigger_left_max - (data->data[2] | (data->data[3] << 8)));
-+		input_report_key(indev, keymap[i], keys & BIT(i));
-+	}
-+	dev->prev_keys = keys;
-+
  	input_report_abs(indev, ABS_HAT2X,
 -			 ( value < trigger_left_deadzone )? 0 : value - trigger_left_antideadzone);
 -
@@ -351,7 +371,7 @@ in s2idle and turns off completely.
  
  	value = -(int16_t)(data->data[6] | (data->data[7] << 8));
  	value += axis_leftx_center;
-@@ -311,7 +462,6 @@
+@@ -311,7 +469,6 @@
  			 ( abs(value) < axis_righty_deadzone )? 0 : INT_SIGN(value) * ( abs(value) - axis_righty_antideadzone ));
  
  	input_sync(indev);
@@ -359,7 +379,7 @@ in s2idle and turns off completely.
  }
  
  static void gamepad_data_handler(struct serdev_device *serdev,
-@@ -328,37 +478,83 @@
+@@ -328,37 +485,86 @@
  	}
  }
  
@@ -388,27 +408,21 @@ in s2idle and turns off completely.
 -	struct device *dev = &serdev->dev;
 -	struct gamepad_data recv_data_buffer;
 -	u8 checksum;
--
++	struct gamepad_device *dev = serdev_device_get_drvdata(serdev);
++	size_t offset = 0;
+ 
 -	if (!data || count < 7) {
 -		dev_warn_ratelimited(dev, "invalid packet");
-+	struct gamepad_device *dev = serdev_device_get_drvdata(serdev);
-+	size_t consumed = 0, avail, data_len, frame_len;
-+	const u8 *frame;
-+
 +	if (!dev || !data || !count)
  		return count;
 -	}
--
+ 
 -	checksum = gamepad_data_checksum(data, count);
 -	if (checksum != *(data + count - 1)) {
 -		//dev_warn_ratelimited(dev, "packet checksum failed");
-+
-+	if (count > sizeof(dev->rx_buf)) {
-+		dev_warn_ratelimited(&serdev->dev, "RX burst too long: %zu\n", count);
-+		dev->rx_len = 0;
- 		return count;
- 	}
- 
+-		return count;
+-	}
+-
 -	memcpy(recv_data_buffer.header, data, 4);
 -	recv_data_buffer.frame_number = *(data + 4);
 -	recv_data_buffer.command = *(data + 5);
@@ -419,59 +433,66 @@ in s2idle and turns off completely.
 -		       sizeof(recv_data_buffer.data));
 -		memcpy(&recv_data_buffer.data[0], data + 8,
 -		       recv_data_buffer.data_len);
--	}
--
++	while (offset < count) {
++		size_t chunk, space, consumed = 0, avail, data_len, frame_len;
++		const u8 *frame;
++
++		space = sizeof(dev->rx_buf) - dev->rx_len;
++		if (!space) {
++			dev->rx_len = 0;
++			space = sizeof(dev->rx_buf);
++		}
++		chunk = min(count - offset, space);
++		memcpy(dev->rx_buf + dev->rx_len, data + offset, chunk);
++		dev->rx_len += chunk;
++		offset += chunk;
++		avail = dev->rx_len;
++
++		while (avail >= FRAME_MIN_LEN) {
++			frame = dev->rx_buf + consumed;
++
++			if (memcmp(frame, frame_header, sizeof(frame_header))) {
++				consumed++;
++				avail--;
++				continue;
++			}
++
++			data_len = frame[6] | (frame[7] << 8);
++			if (data_len > MAX_DATA_LEN) {
++				consumed++;
++				avail--;
++				continue;
++			}
++
++			frame_len = FRAME_MIN_LEN + data_len;
++			if (avail < frame_len)
++				break;
++
++			if (gamepad_data_checksum(frame, frame_len) != frame[frame_len - 1]) {
++				consumed++;
++				avail--;
++				continue;
++			}
++
++			gamepad_handle_frame(serdev, frame, data_len);
++			consumed += frame_len;
++			avail -= frame_len;
++		}
++
++		if (consumed) {
++			memmove(dev->rx_buf, dev->rx_buf + consumed, avail);
++			dev->rx_len = avail;
++		}
+ 	}
+ 
 -	gamepad_data_handler(serdev, &recv_data_buffer);
-+	if (dev->rx_len + count > sizeof(dev->rx_buf))
-+		dev->rx_len = 0;
-+
-+	memcpy(dev->rx_buf + dev->rx_len, data, count);
-+	dev->rx_len += count;
-+	avail = dev->rx_len;
-+
-+	while (avail >= FRAME_MIN_LEN) {
-+		frame = dev->rx_buf + consumed;
-+
-+		if (memcmp(frame, frame_header, sizeof(frame_header))) {
-+			consumed++;
-+			avail--;
-+			continue;
-+		}
-+
-+		data_len = frame[6] | (frame[7] << 8);
-+		if (data_len > MAX_DATA_LEN) {
-+			consumed++;
-+			avail--;
-+			continue;
-+		}
-+
-+		frame_len = FRAME_MIN_LEN + data_len;
-+		if (avail < frame_len)
-+			break;
-+
-+		if (gamepad_data_checksum(frame, frame_len) != frame[frame_len - 1]) {
-+			consumed++;
-+			avail--;
-+			continue;
-+		}
-+
-+		gamepad_handle_frame(serdev, frame, data_len);
-+		consumed += frame_len;
-+		avail -= frame_len;
-+	}
-+
-+	if (consumed) {
-+		memmove(dev->rx_buf, dev->rx_buf + consumed, avail);
-+		dev->rx_len = avail;
-+	}
  
  	return count;
  }
-@@ -399,6 +595,14 @@
- }
+@@ -400,6 +603,14 @@
  
  static DEVICE_ATTR_RW(rumble_enable);
-+
+ 
 +static void gamepad_unregister_platform_dev(void *data)
 +{
 +	struct platform_device *pdev = data;
@@ -479,38 +500,62 @@ in s2idle and turns off completely.
 +	device_remove_file(&pdev->dev, &dev_attr_rumble_enable);
 +	platform_device_unregister(pdev);
 +}
- 
++
  static int gamepad_mcu_uart_probe(struct serdev_device *serdev)
  {
-@@ -416,53 +620,38 @@
+ 	struct device *dev = &serdev->dev;
+@@ -408,6 +619,7 @@
+ 	u32 gamepad_vid = 0;
+ 	u32 gamepad_pid = 0;
+ 	u32 gamepad_rev = 0;
++	u32 deadzone;
+ 	int ret;
+ 
+ 	gamepad_dev = devm_kzalloc(dev, sizeof(*gamepad_dev), GFP_KERNEL);
+@@ -415,54 +627,35 @@
+ 		return dev_err_probe(dev, -ENOMEM, "could not allocate memory for device data\n");
  
  	gamepad_dev->boot_gpio =
- 		devm_gpiod_get_optional(dev, "boot", GPIOD_OUT_HIGH);
+-		devm_gpiod_get_optional(dev, "boot", GPIOD_OUT_HIGH);
 -	if (IS_ERR(gamepad_dev->boot_gpio)) {
 -		ret = PTR_ERR(gamepad_dev->boot_gpio);
 -		dev_warn(dev, "Unable to get boot gpio: %d\n", ret);
 -	}
++		devm_gpiod_get_optional(dev, "boot", GPIOD_OUT_LOW);
 +	if (IS_ERR(gamepad_dev->boot_gpio))
 +		return dev_err_probe(dev, PTR_ERR(gamepad_dev->boot_gpio),
 +				     "Unable to get boot gpio\n");
  
  	gamepad_dev->enable_gpio =
- 		devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_HIGH);
+-		devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_HIGH);
 -	if (IS_ERR(gamepad_dev->enable_gpio)) {
 -		ret = PTR_ERR(gamepad_dev->enable_gpio);
 -		dev_warn(dev, "Unable to get enable gpio: %d\n", ret);
 -	}
++		devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
 +	if (IS_ERR(gamepad_dev->enable_gpio))
 +		return dev_err_probe(dev, PTR_ERR(gamepad_dev->enable_gpio),
 +				     "Unable to get enable gpio\n");
  
  	gamepad_dev->reset_gpio =
- 		devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+-		devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 -	if (IS_ERR(gamepad_dev->reset_gpio)) {
 -		ret = PTR_ERR(gamepad_dev->reset_gpio);
 -		dev_warn(dev, "Unable to get reset gpio: %d\n", ret);
--	}
--
++		devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(gamepad_dev->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(gamepad_dev->reset_gpio),
++				     "Unable to get reset gpio\n");
++
++	gamepad_dev->vdd = devm_regulator_get_optional(dev, "vdd");
++	if (IS_ERR(gamepad_dev->vdd)) {
++		if (PTR_ERR(gamepad_dev->vdd) == -ENODEV)
++			gamepad_dev->vdd = NULL;
++		else
++			return dev_err_probe(dev, PTR_ERR(gamepad_dev->vdd),
++					     "Unable to get vdd supply\n");
+ 	}
+ 
 -	if (gamepad_dev->boot_gpio)
 -		gpiod_set_value_cansleep(gamepad_dev->boot_gpio, 0);
 -
@@ -528,24 +573,8 @@ in s2idle and turns off completely.
 -	msleep(100);
 -
 -	ret = devm_serdev_device_open(dev, serdev);
-+	if (IS_ERR(gamepad_dev->reset_gpio))
-+		return dev_err_probe(dev, PTR_ERR(gamepad_dev->reset_gpio),
-+				     "Unable to get reset gpio\n");
-+
-+	gamepad_dev->vdd = devm_regulator_get_optional(dev, "vdd");
-+	if (IS_ERR(gamepad_dev->vdd)) {
-+		if (PTR_ERR(gamepad_dev->vdd) == -ENODEV)
-+			gamepad_dev->vdd = NULL;
-+		else
-+			return dev_err_probe(dev, PTR_ERR(gamepad_dev->vdd),
-+					     "Unable to get vdd supply\n");
-+	}
-+
-+	ret = devm_add_action_or_reset(dev, gamepad_vdd_cleanup, gamepad_dev);
- 	if (ret)
+-	if (ret)
 -		return dev_err_probe(dev, ret, "Unable to open UART device\n");
-+		return ret;
-+
  	gamepad_dev->dev = dev;
 -
 -	serdev_device_set_drvdata(serdev, gamepad_dev);
@@ -560,7 +589,18 @@ in s2idle and turns off completely.
  
  	gamepad_dev->dev_input = devm_input_allocate_device(dev);
  	if (!gamepad_dev->dev_input)
-@@ -491,37 +680,12 @@
+@@ -479,6 +672,10 @@
+ 	device_property_read_u32(dev, "gamepad-vid", &gamepad_vid);
+ 	device_property_read_u32(dev, "gamepad-pid", &gamepad_pid);
+ 	device_property_read_u32(dev, "gamepad-rev", &gamepad_rev);
++	if (!device_property_read_u32(dev, "trigger-left-deadzone", &deadzone))
++		trigger_left_deadzone = deadzone;
++	if (!device_property_read_u32(dev, "trigger-right-deadzone", &deadzone))
++		trigger_right_deadzone = deadzone;
+ 
+ 	gamepad_dev->dev_input->id.bustype = (u16)gamepad_bus;
+ 	gamepad_dev->dev_input->id.vendor  = (u16)gamepad_vid;
+@@ -491,37 +688,12 @@
  
  	__set_bit(EV_ABS, gamepad_dev->dev_input->evbit);
  
@@ -592,11 +632,10 @@ in s2idle and turns off completely.
 -
 -		input_set_abs_params(gamepad_dev->dev_input, ABS_HAT2X, 0, trigger_left_max - trigger_left_antideadzone, 0, 30);
 -		input_set_abs_params(gamepad_dev->dev_input, ABS_HAT2Y, 0, trigger_right_max - trigger_right_antideadzone, 0, 30);
--
++	gamepad_set_abs_ranges(gamepad_dev->dev_input);
+ 
 -		input_set_capability(gamepad_dev->dev_input, EV_FF, FF_RUMBLE);
 -		input_ff_create_memless(gamepad_dev->dev_input, NULL, retroid_rumble_play);
-+	gamepad_set_abs_ranges(gamepad_dev->dev_input);
-+
 +	input_set_capability(gamepad_dev->dev_input, EV_FF, FF_RUMBLE);
 +	ret = input_ff_create_memless(gamepad_dev->dev_input, NULL, retroid_rumble_play);
 +	if (ret)
@@ -604,19 +643,17 @@ in s2idle and turns off completely.
  
  	ret = devm_delayed_work_autocancel(dev, &gamepad_dev->mode_release_work,
  					   gamepad_mode_release_work);
-@@ -540,14 +704,85 @@
+@@ -540,15 +712,93 @@
  		ret = device_create_file(&gamepad_dev->platform_dev->dev, &dev_attr_rumble_enable);
  		if (ret)
  			dev_warn(dev, "Failed to create rumble_enable sysfs on platform device: %d\n", ret);
--	}
--
 +
 +		ret = devm_add_action_or_reset(dev, gamepad_unregister_platform_dev,
 +					       gamepad_dev->platform_dev);
 +		if (ret)
 +			return ret;
-+	}
-+
+ 	}
+ 
 +	/* Set up before opening: the MCU may already be sending. */
 +	serdev_device_set_drvdata(serdev, gamepad_dev);
  	serdev_device_set_client_ops(serdev, &gamepad_mcu_uart_client_ops);
@@ -632,21 +669,20 @@ in s2idle and turns off completely.
 +
 +	serdev_device_set_flow_control(serdev, false);
 +
-+	/* Registered after the port opens, so unbind cancels it before closing. */
++	/* Registered after the port opens, so unbind silences the MCU before closing. */
++	ret = devm_add_action_or_reset(dev, gamepad_vdd_cleanup, gamepad_dev);
++	if (ret)
++		return ret;
++
 +	ret = devm_delayed_work_autocancel(dev, &gamepad_dev->init_work, gamepad_init_work);
 +	if (ret)
 +		return ret;
 +
-+	ret = gamepad_power_on(gamepad_dev);
-+	if (ret) {
-+		dev_warn(dev, "MCU init failed, retrying: %d\n", ret);
-+		schedule_delayed_work(&gamepad_dev->init_work,
-+				      msecs_to_jiffies(MCU_INIT_RETRY_MS));
-+	}
++	schedule_delayed_work(&gamepad_dev->init_work, 0);
  
  	return 0;
  }
-+
+ 
 +/*
 + * The MCU streams reports continuously over the UART. If it keeps sending
 + * across the suspend teardown, the geni-serial RX interrupt can storm while
@@ -660,7 +696,10 @@ in s2idle and turns off completely.
 +	struct gamepad_device *dev = dev_get_drvdata(d);
 +
 +	cancel_delayed_work_sync(&dev->init_work);
-+	cancel_delayed_work_sync(&dev->mode_release_work);
++	if (cancel_delayed_work_sync(&dev->mode_release_work)) {
++		input_report_key(dev->dev_input, BTN_MODE, 0);
++		input_sync(dev->dev_input);
++	}
 +
 +	if (dev->enable_gpio)
 +		gpiod_set_value_cansleep(dev->enable_gpio, 0);
@@ -677,6 +716,11 @@ in s2idle and turns off completely.
 +	return 0;
 +}
 +
++static void gamepad_shutdown(struct device *d)
++{
++	gamepad_suspend(d);
++}
++
 +static int gamepad_resume(struct device *d)
 +{
 +	struct gamepad_device *dev = dev_get_drvdata(d);
@@ -690,14 +734,16 @@ in s2idle and turns off completely.
 +}
 +
 +static DEFINE_SIMPLE_DEV_PM_OPS(gamepad_pm_ops, gamepad_suspend, gamepad_resume);
- 
++
  static const struct of_device_id gamepad_mcu_uart_of_match[] = {
  	{ .compatible = "retroid,retroid-pocket-gamepad" },
-@@ -559,6 +794,7 @@
+ 	{}
+@@ -559,6 +809,8 @@
  	.driver = {
  		.name = DRIVER_NAME,
  		.of_match_table = gamepad_mcu_uart_of_match,
 +		.pm = pm_sleep_ptr(&gamepad_pm_ops),
++		.shutdown = gamepad_shutdown,
  	},
  	.probe = gamepad_mcu_uart_probe,
  };

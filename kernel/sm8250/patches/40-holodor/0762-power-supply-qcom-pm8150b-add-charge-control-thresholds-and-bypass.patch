@@ -35,7 +35,7 @@ diff --git a/drivers/power/supply/qcom_pm8150b_charger.c b/drivers/power/supply/
  };
  
  static int smb5_get_prop_usb_online(struct smb5_chip *chip, int *val)
-@@ -661,6 +668,87 @@
+@@ -661,6 +668,86 @@
  	power_supply_for_each_psy(budget, smb5_typec_budget_cb);
  }
  

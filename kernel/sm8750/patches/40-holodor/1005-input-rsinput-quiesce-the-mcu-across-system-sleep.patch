@@ -25,6 +25,24 @@ Originally-by: Luke Johnson <jaewun@me.com>
 ---
 --- a/drivers/input/joystick/rsinput.c
 +++ b/drivers/input/joystick/rsinput.c
+@@ -660,15 +660,15 @@
+ static void rsinput_remove(struct serdev_device *serdev) {
+     struct rsinput_driver *drv = serdev_device_get_drvdata(serdev);
+ 
+-    serdev_device_close(serdev);
+     input_unregister_device(drv->input);
+     /* flush, not cancel: unregister queues the final rumble stop */
+     if (drv->rumble_work.func)
+         flush_work(&drv->rumble_work);
+     if (drv->enable_gpio)
+         gpiod_set_value_cansleep(drv->enable_gpio, 0);
+ 
+     if (drv->reset_gpio)
+         gpiod_set_value_cansleep(drv->reset_gpio, 0);
++    serdev_device_close(serdev);
+ 
+     if (!drv->vdd_off)
+         regulator_disable(drv->vdd);
 @@ -692,6 +692,17 @@
      if (drv->rumble_work.func)
          cancel_work_sync(&drv->rumble_work);

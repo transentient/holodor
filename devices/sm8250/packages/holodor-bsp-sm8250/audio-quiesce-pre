@@ -11,25 +11,26 @@
 #
 # Pop-free sequence (measured on RODE VideoMic NTG 2026-10-19):
 #   1. Drop ASoC pmdown_time to 0 ms and WCD938x/SoundWire autosuspend to 50 ms.
-#   2. Load a temporary null sink (`pocknix_sleep_null`) and move any active
-#      sink-inputs to it so `alsa_output.platform-sound.*` transitions from
-#      RUNNING to IDLE without closing client streams.
+#   2. Load a temporary null sink (`pocknix_sleep_null`, unbound from Built-in
+#      Audio's `device.id` so node creation at 100% volume never triggers Steam's
+#      VolumePopin bar; unparked synchronously before PrepareForSleep(false)) and
+#      set it as default sink so WirePlumber moves unpinned streams cleanly.
 #   3. Suspend `alsa_output.platform-sound.*` via `pactl suspend-sink <sink> 1`.
 #      This triggers normal ALSA pcm_close -> wsa881x_digital_mute() ->
 #      wsa881x_runtime_suspend() (asserting the hardware sd_n shutdown GPIO)
-#      without running UCM DisableSequence (which yanks the 8.5 V boost and
-#      PDM mux while sd_n is high, causing a full-scale speaker pop).
+#      without running UCM DisableSequence.
 #   4. Wait up to 800 ms for both LPASS_HW_MACRO == 0 and both WSA881x SoundWire
 #      slaves (sdw:1:0:0217:2010:00:1/2) to reach runtime_status == suspended.
 #   5. Leave the hardware sinks suspended until post/002-audio-quiesce runs
-#      after resume so userspace cannot re-open the PCM before freeze.
+#      pocknix-audio-unpark --immediate on wake.
 
 clk=/sys/kernel/debug/clk/LPASS_HW_MACRO/clk_prepare_count
 clk_dcodec=/sys/kernel/debug/clk/LPASS_HW_DCODEC/clk_prepare_count
 state=/run/pocknix-audio-quiesce-state
+prev_file=/run/pocknix-audio-prev-default
+systemctl --no-block stop pocknix-audio-unpark.service 2>/dev/null || true
 rm -f "${state}"
 
-[ -r "${clk}" ] || exit 0
 before=$(cat "${clk}" 2>/dev/null || echo 0)
 before_dcodec=$(cat "${clk_dcodec}" 2>/dev/null || echo 0)
 
@@ -47,29 +48,54 @@ for c in /sys/bus/soundwire/devices/*/power/control; do
 done
 
 mod_id=""
+prev_default=""
 uid=$(id -u deck 2>/dev/null || echo 1001)
+gid=$(id -g deck 2>/dev/null || echo "${uid}")
 rdir="/run/user/${uid}"
+
+as_deck() {
+  if command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid="${uid}" --regid="${gid}" --init-groups \
+      env HOME=/home/deck USER=deck LOGNAME=deck XDG_RUNTIME_DIR="${rdir}" "$@"
+  else
+    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" "$@"
+  fi
+}
+
 if [ -S "${rdir}/pulse/native" ]; then
-  mod_id=$(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl load-module module-null-sink sink_name=pocknix_sleep_null 2>/dev/null || true)
-  for si in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sink-inputs short 2>/dev/null | awk '{print $1}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl move-sink-input "${si}" pocknix_sleep_null 2>/dev/null || true
-  done
-  for s in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound/{print $2}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl suspend-sink "${s}" 1 2>/dev/null || true
-  done
-  for src in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl suspend-source "${src}" 1 2>/dev/null || true
-  done
+  out=$(as_deck timeout -k 1 3 /bin/sh -s << 'EOF' 2>/dev/null || true
+cur_default=$(pactl get-default-sink 2>/dev/null || true)
+mod_id=$(pactl list modules short 2>/dev/null | awk '/sink_name=pocknix_sleep_null/{print $1; exit}')
+if [ -z "${mod_id}" ]; then
+  mod_id=$(pactl load-module module-null-sink sink_name=pocknix_sleep_null 2>/dev/null || true)
+fi
+if [ -n "${mod_id}" ]; then
+  pactl set-default-sink pocknix_sleep_null 2>/dev/null || true
+  sleep 0.05
+fi
+for s in $(pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound/{print $2}'); do
+  pactl suspend-sink "${s}" 1 2>/dev/null || true
+done
+for src in $(pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
+  pactl suspend-source "${src}" 1 2>/dev/null || true
+done
+printf 'cur_default=%s\nmod_id=%s\n' "${cur_default}" "${mod_id}"
+EOF
+  )
+  cur_default=$(printf '%s\n' "${out}" | sed -n 's/^cur_default=//p' | head -n 1)
+  mod_id=$(printf '%s\n' "${out}" | sed -n 's/^mod_id=//p' | head -n 1)
+  if [ -n "${cur_default}" ] && [ "${cur_default}" != "pocknix_sleep_null" ]; then
+    prev_default="${cur_default}"
+    printf '%s\n' "${prev_default}" > "${prev_file}.tmp" && mv -f "${prev_file}.tmp" "${prev_file}"
+  elif [ -f "${prev_file}" ]; then
+    prev_default=$(head -n 1 "${prev_file}" 2>/dev/null || true)
+  fi
 fi
 
-printf '%s\n' "${mod_id}" > "${state}.tmp" && mv -f "${state}.tmp" "${state}"
+{
+  printf 'mod_id=%s\n' "${mod_id}"
+  printf 'prev_default=%s\n' "${prev_default}"
+} > "${state}.tmp" && mv -f "${state}.tmp" "${state}"
 
 i=0
 after="${before}"

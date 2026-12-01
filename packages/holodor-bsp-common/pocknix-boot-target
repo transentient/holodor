@@ -200,12 +200,14 @@ def set_boot_mode(path: str, android: bool) -> dict:
                     or os.path.exists("/dev/disk/by-partlabel/ROCKNIX")
                 ):
                     src_code = (bits >> 16) & 0x7
-                    if src_code == 3:  # BOOT_SOURCE_SD -> reset to BOOT_SOURCE_AUTO
+                    if src_code in (3, 4):  # BOOT_SOURCE_SD/USB -> reset to BOOT_SOURCE_AUTO
                         bits = (bits & ~(0x7 << 16)) | (1 << 16)
                 struct.pack_into("<Q", oabl_val, 2, bits)
                 write_slot(buf, "OablSettings", bytes(oabl_val))
                 if "BootMode" in slots:
                     write_slot(buf, "BootMode", b"\x01" if android else b"\x00")
+                if not android and "BootSourceMode" in slots and slots["BootSourceMode"][1][:1] in (b"\x01", b"\x02"):
+                    write_slot(buf, "BootSourceMode", b"\x00")
             else:
                 write_slot(buf, "BootMode", b"\x01" if android else b"\x00")
             f.seek(0)

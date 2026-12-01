@@ -48,47 +48,25 @@ def align4(buf: bytearray) -> None:
 # 1. Dalvik Bytecode (classes.dex)
 # ---------------------------------------------------------------------------
 def build_classes_dex() -> bytes:
-    wifi_export = (
-        "WXML=\"\"; for f in /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml /data/misc/wifi/WifiConfigStore.xml; do [ -r \"$f\" ] && { WXML=\"$f\"; break; }; done; "
-        "if [ -n \"$WXML\" ]; then "
-        "M=\"\"; for d in /mnt/media_rw/*; do [ -f \"$d/KERNEL\" ] && { M=\"$d\"; break; }; done; "
-        "UM=0; if [ -z \"$M\" ]; then for b in /dev/block/by-name/HOLODOR /dev/block/by-name/ROCKNIX /dev/block/mmcblk0p1; do [ -b \"$b\" ] || continue; M=/data/local/tmp/.holodor_fat; if mkdir -p \"$M\" 2>/dev/null && mount -t vfat \"$b\" \"$M\" 2>/dev/null; then if [ -f \"$M/KERNEL\" ]; then UM=1; break; fi; umount \"$M\" 2>/dev/null; rmdir \"$M\" 2>/dev/null; fi; M=\"\"; done; fi; "
-        "if [ -n \"$M\" ] && [ -f \"$M/KERNEL\" ] && [ ! -f \"$M/wifi.txt\" ] && [ ! -f \"$M/wifi.txt.imported\" ]; then "
-        "s=\"\"; p=\"\"; gs=\"\"; gp=\"\"; "
-        "while IFS= read -r line; do "
-        "case \"$line\" in "
-        "*\"<WifiConfiguration>\"*) s=\"\"; p=\"\" ;; "
-        "*'name=\"SSID\">&quot;'*'&quot;</string>'*) s=\"${line#*name=\\\"SSID\\\">&quot;}\"; s=\"${s%&quot;</string>*}\" ;; "
-        "*'name=\"PreSharedKey\">&quot;'*'&quot;</string>'*) p=\"${line#*name=\\\"PreSharedKey\\\">&quot;}\"; p=\"${p%&quot;</string>*}\" ;; "
-        "*\"</WifiConfiguration>\"*) [ -n \"$s\" ] && [ -n \"$p\" ] && { gs=\"$s\"; gp=\"$p\"; } ;; "
-        "esac; done < \"$WXML\"; "
-        "if [ -n \"$gs\" ] && [ -n \"$gp\" ]; then "
-        "gs=$(printf '%s\\n' \"$gs\" | sed \"s/&lt;/</g; s/&gt;/>/g; s/&apos;/'/g; s/&quot;/\\\"/g; s/&amp;/\\&/g\"); "
-        "gp=$(printf '%s\\n' \"$gp\" | sed \"s/&lt;/</g; s/&gt;/>/g; s/&apos;/'/g; s/&quot;/\\\"/g; s/&amp;/\\&/g\"); "
-        "WCC=$(cmd wifi get-country-code 2>/dev/null | tr ' ' '\\n' | grep -E '^[A-Za-z]{2}$' | tail -n 1); "
-        "[ -z \"$WCC\" ] && WCC=$(getprop ro.boot.wificountrycode 2>/dev/null | grep -E '^[A-Za-z]{2}$'); "
-        "{ printf 'ssid=%s\\npassword=%s\\n' \"$gs\" \"$gp\"; [ -n \"$WCC\" ] && printf 'country=%s\\n' \"$WCC\"; } > \"$M/wifi.txt\" 2>/dev/null; "
-        "fi; fi; "
-        "[ \"$UM\" = \"1\" ] && { umount \"$M\" 2>/dev/null; rmdir \"$M\" 2>/dev/null; }; "
-        "fi; "
-    )
     cmd1 = (
-        wifi_export
-        + "DEV=/dev/block/by-name/devinfo; "
-        "OOFF=$(grep -abo OablSettings \"$DEV\" 2>/dev/null | head -n 1 | cut -d: -f1); "
-        "if [ -n \"$OOFF\" ] && [ \"$OOFF\" -ge 2456 ]; then "
-        "B=$(dd if=\"$DEV\" bs=1 skip=$((OOFF + 58)) count=1 2>/dev/null | od -An -tu1 | tr -d ' '); "
-        "[ -n \"$B\" ] && printf \"\\\\$(printf '%03o' $(((B & 252) | 1)))\" | dd of=\"$DEV\" bs=1 seek=$((OOFF + 58)) count=1 conv=notrunc 2>/dev/null; "
-        "if [ -b /dev/block/by-name/HOLODOR ] || [ -b /dev/block/by-name/ROCKNIX ]; then "
-        "BS=$(dd if=\"$DEV\" bs=1 skip=$((OOFF + 60)) count=1 2>/dev/null | od -An -tu1 | tr -d ' '); "
-        "[ -n \"$BS\" ] && [ $(((BS & 7))) -eq 3 ] && printf \"\\\\$(printf '%03o' $(((BS & 248) | 1)))\" | dd of=\"$DEV\" bs=1 seek=$((OOFF + 60)) count=1 conv=notrunc 2>/dev/null; "
-        "fi; "
-        "fi; "
-        "OFF=$(grep -abo BootMode \"$DEV\" 2>/dev/null | head -n 1 | cut -d: -f1); "
-        "[ -n \"$OFF\" ] && [ \"$OFF\" -ge 2456 ] && printf '\\x00' | dd of=\"$DEV\" bs=1 seek=$((OFF + 56)) count=1 conv=notrunc 2>/dev/null"
+        'D=/dev/block/by-name/devinfo; O=$(grep -abo OablSettings $D); O=${O%%:*}; '
+        '[ "${O:-0}" -ge 2456 ] && B=$(dd if=$D bs=1 skip=$((O+58)) count=1|od -An -tu1) '
+        '&& printf "\\\\$(printf %03o $(((B&252)|1)))"|dd of=$D bs=1 seek=$((O+58))'
     )
-    cmd2 = "sync; setprop sys.powerctl reboot; reboot"
-    su_cmd = f"{cmd1}; {cmd2}"
+    cmd2 = (
+        'D=/dev/block/by-name/devinfo; O=$(grep -abo OablSettings $D); O=${O%%:*}; '
+        '[ "${O:-0}" -ge 2456 ] && B=$(dd if=$D bs=1 skip=$((O+60)) count=1|od -An -tu1) '
+        '&& printf "\\\\$(printf %03o $(((B&248)|1)))"|dd of=$D bs=1 seek=$((O+60))'
+    )
+    cmd3 = (
+        'D=/dev/block/by-name/devinfo; for k in BootMode:0 BootSourceMode:1; do '
+        'O=$(grep -abo ${k%:*} $D); O=${O%%:*}; [ "${O:-0}" -ge 2456 ] '
+        '&& printf "\\\\x0${k#*:}"|dd of=$D bs=1 seek=$((O+56)); done'
+    )
+    cmd4 = "sync; setprop sys.powerctl reboot; reboot"
+    for c in (cmd1, cmd2, cmd3, cmd4):
+        assert len(c) < 250, f"pservice command exceeds 250-byte slot limit ({len(c)} bytes): {c}"
+    su_cmd = f"{cmd1}; {cmd2}; {cmd3}; {cmd4}"
 
     raw_strings = [
         "-c",
@@ -131,11 +109,13 @@ def build_classes_dex() -> bytes:
         "obtain",
         "onCreate",
         cmd1,
+        cmd2,
+        cmd3,
+        cmd4,
         su_cmd,
         "recycle",
         "show",
         "su",
-        cmd2,
         "transact",
         "writeStringArray",
     ]
@@ -226,10 +206,14 @@ def build_classes_dex() -> bytes:
         0x001A, sidx["PServerBinder"],
         0x1071, m_get_svc, 0x0000,
         0x000C,
-        0x0038, 0x000E,
+        0x0038, 0x0018,
         0x011A, sidx[cmd1],
         0x2071, m_exec_ps, 0x0010,
         0x011A, sidx[cmd2],
+        0x2071, m_exec_ps, 0x0010,
+        0x011A, sidx[cmd3],
+        0x2071, m_exec_ps, 0x0010,
+        0x011A, sidx[cmd4],
         0x2071, m_exec_ps, 0x0010,
         0x000E,
         0x000D,
@@ -251,9 +235,9 @@ def build_classes_dex() -> bytes:
         0x000D,
         0x000E,
     ]
-    assert len(insns_boot) == 48
-    tries_boot = struct.pack("<IHH", 0, 18, 1) + struct.pack("<IHH", 20, 25, 3)
-    handlers_boot = bytes([0x02, 0x00, 19, 0x00, 46])
+    assert len(insns_boot) == 58
+    tries_boot = struct.pack("<IHH", 0, 28, 1) + struct.pack("<IHH", 30, 25, 3)
+    handlers_boot = bytes([0x02, 0x00, 29, 0x00, 56])
     code_boot = (
         struct.pack("<HHHHII", 4, 0, 2, 2, 0, len(insns_boot))
         + struct.pack(f"<{len(insns_boot)}H", *insns_boot)
@@ -489,7 +473,7 @@ def build_axml() -> bytes:
         "manifest",
         "package",
         "org.holodor.boot",
-        "1.0",
+        "1.3",
         "uses-sdk",
         "application",
         "activity",
@@ -585,8 +569,8 @@ def build_axml() -> bytes:
             2,
             "manifest",
             [
-                attr_int(ns_uri, "versionCode", 1),
-                attr_str(ns_uri, "versionName", "1.0"),
+                attr_int(ns_uri, "versionCode", 4),
+                attr_str(ns_uri, "versionName", "1.3"),
                 attr_str(NO_NS, "package", "org.holodor.boot"),
             ],
         ),
@@ -638,6 +622,106 @@ def build_axml() -> bytes:
     return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
 
 
+def build_adaptive_icon_axml() -> bytes:
+    """
+    Build binary XML for res/mipmap-anydpi-v26/ic_launcher.xml:
+      <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+        <background android:drawable="@android:color/white" />
+        <foreground android:drawable="@mipmap/ic_launcher_fg" />
+      </adaptive-icon>
+    Bypassing Android's FixedScaleDrawable legacy wrapper (which shrinks non-adaptive
+    icons to 0.4667x inside a white circle) so the Holodor head fills the entire circle.
+    """
+    res_attrs = [
+        ("drawable", 0x01010199),
+    ]
+    other_strings = [
+        "android",
+        "http://schemas.android.com/apk/res/android",
+        "",
+        "adaptive-icon",
+        "background",
+        "foreground",
+    ]
+    pool_strings = [k for k, _ in res_attrs] + other_strings
+    sidx = {s: i for i, s in enumerate(pool_strings)}
+
+    str_blobs = []
+    str_offs = []
+    cur = 0
+    for s in pool_strings:
+        str_offs.append(cur)
+        u16 = s.encode("utf-16le")
+        blob = struct.pack("<H", len(s)) + u16 + b"\x00\x00"
+        str_blobs.append(blob)
+        cur += len(blob)
+    raw_str_data = bytearray(b"".join(str_blobs))
+    align4(raw_str_data)
+    strings_start = 28 + len(pool_strings) * 4
+    sp_chunk_size = strings_start + len(raw_str_data)
+    sp_chunk = (
+        struct.pack("<HHIIIIII", 0x0001, 28, sp_chunk_size, len(pool_strings), 0, 0, strings_start, 0)
+        + b"".join(struct.pack("<I", o) for o in str_offs)
+        + bytes(raw_str_data)
+    )
+
+    rm_chunk_size = 8 + len(res_attrs) * 4
+    rm_chunk = struct.pack("<HHI", 0x0180, 8, rm_chunk_size) + b"".join(
+        struct.pack("<I", rid) for _, rid in res_attrs
+    )
+
+    ns_prefix = sidx["android"]
+    ns_uri = sidx["http://schemas.android.com/apk/res/android"]
+    NO_NS = 0xFFFFFFFF
+
+    def start_ns(line: int) -> bytes:
+        return struct.pack("<HHIIIII", 0x0100, 16, 24, line, 0xFFFFFFFF, ns_prefix, ns_uri)
+
+    def end_ns(line: int) -> bytes:
+        return struct.pack("<HHIIIII", 0x0101, 16, 24, line, 0xFFFFFFFF, ns_prefix, ns_uri)
+
+    def attr_ref(ns: int, name: str, res_id: int) -> bytes:
+        return struct.pack("<IIIHBBI", ns, sidx[name], 0xFFFFFFFF, 8, 0, 0x01, res_id)
+
+    def start_elem(line: int, name: str, attrs: list[bytes]) -> bytes:
+        total = 36 + len(attrs) * 20
+        return (
+            struct.pack(
+                "<HHIIIIIHHHHHH",
+                0x0102,
+                16,
+                total,
+                line,
+                0xFFFFFFFF,
+                NO_NS,
+                sidx[name],
+                20,
+                20,
+                len(attrs),
+                0,
+                0,
+                0,
+            )
+            + b"".join(attrs)
+        )
+
+    def end_elem(line: int, name: str) -> bytes:
+        return struct.pack("<HHIIIII", 0x0103, 16, 24, line, 0xFFFFFFFF, NO_NS, sidx[name])
+
+    xml_chunks = [
+        start_ns(2),
+        start_elem(2, "adaptive-icon", []),
+        start_elem(3, "background", [attr_ref(ns_uri, "drawable", 0x0106000B)]),  # @android:color/white
+        end_elem(3, "background"),
+        start_elem(4, "foreground", [attr_ref(ns_uri, "drawable", 0x7F010001)]),  # @mipmap/ic_launcher_fg
+        end_elem(4, "foreground"),
+        end_elem(2, "adaptive-icon"),
+        end_ns(2),
+    ]
+    body = sp_chunk + rm_chunk + b"".join(xml_chunks)
+    return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
+
+
 # ---------------------------------------------------------------------------
 # 3. Binary Resource Table (resources.arsc)
 # ---------------------------------------------------------------------------
@@ -666,48 +750,78 @@ def build_utf8_string_pool(strings: list[str]) -> bytes:
 def build_resources_arsc() -> bytes:
     # Global value string pool:
     #   0: "Boot to Holodor"
-    #   1: "res/mipmap-mdpi-v4/ic_launcher.png"
-    #   2: "res/mipmap-hdpi-v4/ic_launcher.png"
+    #   1: "res/mipmap/ic_launcher.png"
+    #   2: "res/mipmap-mdpi-v4/ic_launcher.png"
     #   3: "res/mipmap-xhdpi-v4/ic_launcher.png"
+    #   4: "res/mipmap-xxhdpi-v4/ic_launcher.png"
+    #   5: "res/mipmap-anydpi-v26/ic_launcher.xml"
+    #   6: "res/mipmap-xxhdpi-v4/ic_launcher_fg.png"
     global_pool = build_utf8_string_pool(
         [
             "Boot to Holodor",
+            "res/mipmap/ic_launcher.png",
             "res/mipmap-mdpi-v4/ic_launcher.png",
-            "res/mipmap-hdpi-v4/ic_launcher.png",
             "res/mipmap-xhdpi-v4/ic_launcher.png",
+            "res/mipmap-xxhdpi-v4/ic_launcher.png",
+            "res/mipmap-anydpi-v26/ic_launcher.xml",
+            "res/mipmap-xxhdpi-v4/ic_launcher_fg.png",
         ]
     )
     type_pool = build_utf8_string_pool(["mipmap", "string"])
-    key_pool = build_utf8_string_pool(["ic_launcher", "app_name"])
+    key_pool = build_utf8_string_pool(["ic_launcher", "ic_launcher_fg", "app_name"])
 
-    def make_type_spec(type_id: int, flags: int) -> bytes:
-        return struct.pack("<HHIBBHI", 0x0202, 16, 20, type_id, 0, 0, 1) + struct.pack("<I", flags)
+    def make_type_spec(type_id: int, entry_flags: list[int]) -> bytes:
+        cnt = len(entry_flags)
+        return struct.pack("<HHIBBHI", 0x0202, 16, 16 + 4 * cnt, type_id, 0, 0, cnt) + b"".join(
+            struct.pack("<I", f) for f in entry_flags
+        )
 
-    def make_type_chunk(type_id: int, density: int, key_idx: int, str_val_idx: int) -> bytes:
-        # Standard ResTable_type (header_size=84, total_size=104):
-        #   8-byte ResChunk_header (0x0201, 84, 104)
-        #   id (1B), flags=0 (1B), reserved=0 (2B), entryCount=1 (4B), entriesStart=88 (4B)
-        #   ResTable_config (64 bytes, size=64, density at offset 10 within config)
-        #   offset[0] = 0 (4B at offset 84..88)
-        #   ResTable_entry (size=8, flags=0, key=key_idx) + Res_value (size=8, res0=0, dataType=0x03, data=str_val_idx)
+    def make_type_chunk(
+        type_id: int,
+        density: int,
+        sdk_ver: int,
+        entries: list[tuple[int, int] | None],
+    ) -> bytes:
+        # Standard ResTable_type (header_size=84):
+        #   8-byte ResChunk_header (0x0201, 84, total_size)
+        #   id (1B), flags=0 (1B), reserved=0 (2B), entryCount (4B), entriesStart (4B)
+        #   ResTable_config (64 bytes, size=64):
+        #     12..16: uint32_t screenType (orientation @ 12, touchscreen @ 13, density @ 14..16)
+        #     24..28: uint32_t version (sdkVersion @ 24..26, minorVersion @ 26..28)
+        cnt = len(entries)
+        entries_start = 84 + 4 * cnt
+        offs = []
+        data_blobs = []
+        cur = 0
+        for item in entries:
+            if item is None:
+                offs.append(0xFFFFFFFF)
+            else:
+                key_idx, str_val_idx = item
+                offs.append(cur)
+                blob = struct.pack("<HHIHBBI", 8, 0, key_idx, 8, 0, 0x03, str_val_idx)
+                data_blobs.append(blob)
+                cur += len(blob)
+        total_size = entries_start + cur
         cfg = bytearray(64)
         struct.pack_into("<I", cfg, 0, 64)
         if density:
-            struct.pack_into("<H", cfg, 10, density)
-            cfg[36] = 4  # sdkVersion = 4 (v4)
-        hdr = struct.pack("<HHIBBHII", 0x0201, 84, 104, type_id, 0, 0, 1, 88) + bytes(cfg)
-        entry_off = struct.pack("<I", 0)
-        entry_and_val = struct.pack("<HHIBBHI", 8, 0, key_idx, 8, 0, 0x03, str_val_idx)
-        return hdr + entry_off + entry_and_val
+            struct.pack_into("<H", cfg, 14, density)
+        if sdk_ver:
+            struct.pack_into("<H", cfg, 24, sdk_ver)
+        hdr = struct.pack("<HHIBBHII", 0x0201, 84, total_size, type_id, 0, 0, cnt, entries_start) + bytes(cfg)
+        return hdr + b"".join(struct.pack("<I", o) for o in offs) + b"".join(data_blobs)
 
     type_chunks = b"".join(
         [
-            make_type_spec(1, 0x00000100),  # mipmap (config density)
-            make_type_chunk(1, 160, 0, 1),  # mdpi
-            make_type_chunk(1, 240, 0, 2),  # hdpi
-            make_type_chunk(1, 320, 0, 3),  # xhdpi
-            make_type_spec(2, 0x00000000),  # string (default)
-            make_type_chunk(2, 0, 1, 0),    # app_name = "Boot to Holodor"
+            make_type_spec(1, [0x00000100, 0x00000100]),                # mipmap: ic_launcher, ic_launcher_fg
+            make_type_chunk(1, 0, 0, [(0, 1), (1, 6)]),                 # default fallback
+            make_type_chunk(1, 160, 4, [(0, 2), None]),                 # mdpi-v4
+            make_type_chunk(1, 320, 4, [(0, 3), None]),                 # xhdpi-v4
+            make_type_chunk(1, 480, 4, [(0, 4), (1, 6)]),               # xxhdpi-v4
+            make_type_chunk(1, 0xFFFE, 26, [(0, 5), None]),             # anydpi-v26 -> ic_launcher.xml
+            make_type_spec(2, [0x00000000]),                            # string: app_name
+            make_type_chunk(2, 0, 0, [(2, 0)]),                         # app_name = "Boot to Holodor"
         ]
     )
 
@@ -721,7 +835,7 @@ def build_resources_arsc() -> bytes:
         struct.pack("<HHI", 0x0200, pkg_hdr_size, pkg_total_size)
         + struct.pack("<I", 0x7F)
         + pkg_name_u16
-        + struct.pack("<IIIII", type_strings_off, 2, key_strings_off, 2, 0)
+        + struct.pack("<IIIII", type_strings_off, 2, key_strings_off, 3, 0)
     )
     pkg_chunk = pkg_hdr + type_pool + key_pool + type_chunks
     total_size = 12 + len(global_pool) + len(pkg_chunk)
@@ -820,6 +934,38 @@ def decode_simple_png_rgba(png_bytes: bytes) -> tuple[int, int, bytes]:
     return w, h, bytes(rgba)
 
 
+def crop_rgba_tight_square(w: int, h: int, rgba: bytes, pad: int = 0) -> tuple[int, int, bytes]:
+    """Crop an RGBA image tightly around its non-transparent bounding box as a centered square."""
+    min_x, min_y = w, h
+    max_x, max_y = -1, -1
+    for y in range(h):
+        for x in range(w):
+            if rgba[(y * w + x) * 4 + 3] >= 128:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    if max_x < min_x or max_y < min_y:
+        return w, h, rgba
+    bw = max_x - min_x + 1
+    bh = max_y - min_y + 1
+    side = max(bw, bh) + pad * 2
+    if side % 2 != 0:
+        side += 1
+    out = bytearray(side * side * 4)
+    off_x = (side - bw) // 2
+    off_y = (side - bh) // 2
+    for y in range(bh):
+        src_row = ((min_y + y) * w + min_x) * 4
+        dst_row = ((off_y + y) * side + off_x) * 4
+        out[dst_row : dst_row + bw * 4] = rgba[src_row : src_row + bw * 4]
+    return side, side, bytes(out)
+
+
 def build_holodor_icon_png(size: int) -> bytes:
     custom_icon = os.environ.get(
         "HOLODOR_ICON_PNG",
@@ -827,7 +973,9 @@ def build_holodor_icon_png(size: int) -> bytes:
     )
     if os.path.isfile(custom_icon):
         src_w, src_h, src_rgba = decode_simple_png_rgba(open(custom_icon, "rb").read())
-        return scale_rgba_nearest(src_rgba, src_w, src_h, size)
+        src_w, src_h, src_rgba = crop_rgba_tight_square(src_w, src_h, src_rgba, pad=0)
+        scale = max(1, round(size / src_w))
+        return scale_rgba_nearest(src_rgba, src_w, src_h, src_w * scale)
 
     raw_rows = bytearray()
     cx = (size - 1) / 2.0
@@ -977,23 +1125,26 @@ def lp_bytes(b: bytes) -> bytes:
 
 
 def sign_apk_v1_and_v2(base_entries: list[tuple[str, bytes, bool]]) -> bytes:
-    with tempfile.TemporaryDirectory() as tmp:
-        key_pem = os.path.join(tmp, "key.pem")
-        cert_pem = os.path.join(tmp, "cert.pem")
-        cert_der = os.path.join(tmp, "cert.der")
-        pub_der = os.path.join(tmp, "pub.der")
-
-        # Generate deterministic-style RSA-2048 signing key & self-signed cert
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    persisted_key = os.path.join(script_dir, "holodor-apk-key.pem")
+    persisted_cert = os.path.join(script_dir, "holodor-apk-cert.pem")
+    if not (os.path.isfile(persisted_key) and os.path.isfile(persisted_cert)):
         subprocess.run(
             [
                 "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                "-keyout", key_pem, "-out", cert_pem,
+                "-keyout", persisted_key, "-out", persisted_cert,
                 "-days", "10000", "-subj", "/CN=Holodor/O=Holodor/C=US",
             ],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+    with tempfile.TemporaryDirectory() as tmp:
+        key_pem = persisted_key
+        cert_pem = persisted_cert
+        cert_der = os.path.join(tmp, "cert.der")
+        pub_der = os.path.join(tmp, "pub.der")
+
         subprocess.run(["openssl", "x509", "-in", cert_pem, "-outform", "DER", "-out", cert_der], check=True)
         subprocess.run(["openssl", "pkey", "-in", key_pem, "-pubout", "-outform", "DER", "-out", pub_der], check=True)
 
@@ -1112,20 +1263,44 @@ def sign_apk_v1_and_v2(base_entries: list[tuple[str, bytes, bool]]) -> bytes:
         return before_cd + apk_sig_block + cd_section + bytes(final_eocd)
 
 
+def build_holodor_adaptive_fg_png() -> bytes:
+    """
+    Build the 108dp-style AdaptiveIconDrawable foreground PNG so the Holodor head fills
+    the visible circular mask (center 66.7% of the 108dp canvas).
+    In HOLODOR_Favicon_02.png, the head has bounding diameter 43.8px (36x43).
+    Placing it in a 68x68 canvas makes the visible 2/3 circle (45.3px diameter) hug the
+    head from top to bottom with ~1px margin, then 4x integer scale gives 272x272.
+    """
+    custom_icon = os.environ.get(
+        "HOLODOR_ICON_PNG",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "ssalmon", "icon.png"),
+    )
+    src_w, src_h, src_rgba = decode_simple_png_rgba(open(custom_icon, "rb").read())
+    # Tight-crop to 44x44 first, then pad to 68x68 (so 44 / 68 = 64.7% of the 108dp canvas,
+    # filling 97% of the 66.7% AdaptiveIconDrawable circle!)
+    cw, ch, cropped = crop_rgba_tight_square(src_w, src_h, src_rgba, pad=12)
+    return scale_rgba_nearest(cropped, cw, ch, cw * 4)
+
+
 def build_apk(out_path: str) -> None:
     dex = build_classes_dex()
     axml = build_axml()
+    adaptive_xml = build_adaptive_icon_axml()
     arsc = build_resources_arsc()
-    icon_mdpi = build_holodor_icon_png(48)
-    icon_hdpi = build_holodor_icon_png(72)
-    icon_xhdpi = build_holodor_icon_png(96)
+    icon_1x = build_holodor_icon_png(64)
+    icon_2x = build_holodor_icon_png(128)
+    icon_3x = build_holodor_icon_png(192)
+    icon_fg = build_holodor_adaptive_fg_png()
 
     entries = [
         ("AndroidManifest.xml", axml, True),
         ("classes.dex", dex, False),
-        ("res/mipmap-mdpi-v4/ic_launcher.png", icon_mdpi, False),
-        ("res/mipmap-hdpi-v4/ic_launcher.png", icon_hdpi, False),
-        ("res/mipmap-xhdpi-v4/ic_launcher.png", icon_xhdpi, False),
+        ("res/mipmap/ic_launcher.png", icon_1x, False),
+        ("res/mipmap-mdpi-v4/ic_launcher.png", icon_1x, False),
+        ("res/mipmap-xhdpi-v4/ic_launcher.png", icon_2x, False),
+        ("res/mipmap-xxhdpi-v4/ic_launcher.png", icon_3x, False),
+        ("res/mipmap-anydpi-v26/ic_launcher.xml", adaptive_xml, True),
+        ("res/mipmap-xxhdpi-v4/ic_launcher_fg.png", icon_fg, False),
         ("resources.arsc", arsc, False),
     ]
     apk_bytes = sign_apk_v1_and_v2(entries)
@@ -1137,9 +1312,9 @@ def build_apk(out_path: str) -> None:
 
 if __name__ == "__main__":
     targets = sys.argv[1:] or [
-        "packages/pocknix-bootloader-sm8550/BootHolodor.apk",
-        "packages/pocknix-bootloader-sm8750/BootHolodor.apk",
-        "packages/pocknix-bootloader-sm8250/BootHolodor.apk",
+        "packages/holodor-bootloader-sm8550/BootHolodor.apk",
+        "packages/holodor-bootloader-sm8750/BootHolodor.apk",
+        "packages/holodor-bootloader-sm8250/BootHolodor.apk",
     ]
     for tgt in targets:
         build_apk(tgt)

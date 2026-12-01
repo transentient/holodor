@@ -55,12 +55,22 @@ esac
 
 [[ -b "$DISK" ]] || die "not a block device: $DISK"
 
-# Belt-and-suspenders: never format the disk that backs the root filesystem.
-ROOT_SRC="$(findmnt -no SOURCE / 2>/dev/null)"
-ROOT_DISK="$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null)"
-if [[ -n "$ROOT_DISK" && "/dev/${ROOT_DISK}" == "$DISK" ]]; then
-    die "refusing to format $DISK: it backs the running system"
-fi
+# Belt-and-suspenders: never format the disk that backs the root or /flash filesystem
+# (on kernel-mounted /dev/root without initramfs, findmnt SOURCE is /dev/root, so check sysfs MAJ:MIN too).
+for _mp in / /flash; do
+    _src="$(findmnt -no SOURCE "$_mp" 2>/dev/null | head -1)"
+    _pk="$(lsblk -no PKNAME "$_src" 2>/dev/null | head -1)"
+    if [[ -z "$_pk" ]]; then
+        _mm="$(findmnt -no MAJ:MIN "$_mp" 2>/dev/null | head -1 | tr -d ' ')"
+        if [[ -n "$_mm" && -e "/sys/dev/block/${_mm}" ]]; then
+            _sp="$(readlink -f "/sys/dev/block/${_mm}" 2>/dev/null)"
+            [[ -f "${_sp}/partition" ]] && _pk="$(basename "$(dirname "$_sp")")" || _pk="$(basename "$_sp")"
+        fi
+    fi
+    if [[ -n "$_pk" && "/dev/${_pk}" == "$DISK" ]]; then
+        die "refusing to format $DISK: it backs the running system ($_mp)"
+    fi
+done
 
 if [[ "$VALIDATE" == "1" ]]; then
     # Pre-flight the client runs before the real format. No writes.

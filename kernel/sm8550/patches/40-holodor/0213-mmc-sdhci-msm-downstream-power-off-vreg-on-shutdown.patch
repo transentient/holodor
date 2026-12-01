@@ -2,7 +2,7 @@ From: Holodor <holodor@bonesaw.com>
 Subject: [PATCH] mmc: sdhci-msm-downstream: power off removable SD slot vdd/vdd-io on shutdown
 
 Ensure UHS-I 1.8V signaling SD cards are power-cycled across warm reboots so
-OpenABL/XBL can re-initialize the card at 3.3V.
+they exit 1.8V signaling mode and can be re-initialized at 3.3V by XBL/UEFI.
 ---
 --- a/drivers/mmc/host/sdhci-msm-downstream.c
 +++ b/drivers/mmc/host/sdhci-msm-downstream.c

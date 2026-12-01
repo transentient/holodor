@@ -23,7 +23,7 @@
 #
 pkgname=holodor-emulation
 pkgver=0.1.0
-pkgrel=9    # 9 (2026-10-22): add ConditionUser=!root to pocknix-roms-init.service so root SSH sessions (user@0.service) do not seed /root/Emulation.
+pkgrel=10   # 10 (2026-11-06): tag synced Steam ROM shortcuts with "Holodor" collection (pruning legacy "pocknix" DevkitGameID) and check holodor_abl in pocknix-sdcard-roms-sync. 9 (2026-10-22): add ConditionUser=!root to pocknix-roms-init.service so root SSH sessions (user@0.service) do not seed /root/Emulation.
 pkgdesc="ES-DE + preconfigured emulators: drop ROMs into ~/Emulation or insert an exFAT SD card and play"
 arch=('any')
 url="https://github.com/transentient/holodor"

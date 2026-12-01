@@ -8,7 +8,7 @@
 pkgname=holodor-gamepad-calibration
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="pocknix gamepad calibration (GPcal port): stick/trigger range, centre and deadzones"
+pkgdesc="Holodor gamepad calibration (GPcal port): stick/trigger range, centre and deadzones"
 arch=('any')
 url="https://github.com/transentient/holodor"
 license=('MIT')

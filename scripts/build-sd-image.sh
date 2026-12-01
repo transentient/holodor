@@ -122,15 +122,62 @@ populate_arm_efi_boot() {
 # the scripts (the ROCKNIX GitHub release holds ELFs only). Required on
 # sm8750; absent on sm8550 (its ABL predates the folder) so only warn there.
 populate_qcom_abl_boot() {
-  local mnt="$1" bl="${ROOTFS_DIR}/usr/share/bootloader/rocknix_abl"
+  local mnt="$1" bl="${ROOTFS_DIR}/usr/share/bootloader/holodor_abl"
+  [ -d "${bl}" ] || bl="${ROOTFS_DIR}/usr/share/bootloader/rocknix_abl"
   if [ ! -d "${bl}" ]; then
     case "${SOC}" in sm8750|sm8550|sm8250) die "qcom-abl: ${bl#${ROOTFS_DIR}} missing from the rootfs — is holodor-bootloader-${SOC} built and installed? (make packages PKG=holodor-bootloader-${SOC} + make build)";; esac
-    warn "no ${bl#${ROOTFS_DIR}} in the rootfs — SD boot FAT ships without the ROCKNIX ABL folder"
+    warn "no ${bl#${ROOTFS_DIR}} in the rootfs — SD boot FAT ships without the Holodor ABL folder"
     return 0
   fi
-  mkdir -p "${mnt}/rocknix_abl"
-  cp "${bl}"/* "${mnt}/rocknix_abl/"
-  log "SD boot FAT: rocknix_abl/ ($(ls "${mnt}/rocknix_abl" | wc -l) files, ABL $(sha256sum "${mnt}/rocknix_abl/abl_signed-${SOC^^}.elf" 2>/dev/null | cut -c1-12))"
+  mkdir -p "${mnt}/holodor_abl"
+  cp "${bl}"/* "${mnt}/holodor_abl/"
+  local krel cmdline single_dtb="" ndtb=0 d
+  krel="$(cat "${ROOTFS_DIR}/usr/lib/pocknix/kernelrelease" 2>/dev/null || cat "${KOUT}/kernelrelease" 2>/dev/null || echo 'latest')"
+  cmdline="$(cat "${ROOTFS_DIR}/usr/lib/pocknix/kernel-cmdline" 2>/dev/null || true)"
+  # Stage standard BLS Type #1 artifacts (/Image.gz, /initrd.img, /dtbs/*.dtb) so stock
+  # upstream OpenABL v1.1/v1.2+ boots "Holodor OS" natively via \loader\entries\holodor.conf.
+  if [ -f "${IMAGE_DIR}/Image.gz" ]; then
+    cp -f "${IMAGE_DIR}/Image.gz" "${mnt}/Image.gz"
+  elif [ -f "${ROOTFS_DIR}/boot/Image" ]; then
+    gzip -cn "${ROOTFS_DIR}/boot/Image" > "${mnt}/Image.gz"
+  fi
+  if [ -f "${IMAGE_DIR}/initrd.img" ]; then
+    cp -f "${IMAGE_DIR}/initrd.img" "${mnt}/initrd.img"
+  elif [ -f "${KOUT}/ramdisk.fw" ]; then
+    cp -f "${KOUT}/ramdisk.fw" "${mnt}/initrd.img"
+  fi
+  mkdir -p "${mnt}/dtbs"
+  if [ -d "${IMAGE_DIR}/dtbs" ] && compgen -G "${IMAGE_DIR}/dtbs/*.dtb" >/dev/null; then
+    for d in "${IMAGE_DIR}/dtbs"/*.dtb; do
+      cp -f "${d}" "${mnt}/dtbs/"
+      single_dtb="$(basename "${d}")"
+      ndtb=$((ndtb+1))
+    done
+  elif [ -d "${ROOTFS_DIR}/boot/dtbs" ]; then
+    for d in "${ROOTFS_DIR}/boot/dtbs"/*.dtb; do
+      [ -f "${d}" ] || continue
+      cp -f "${d}" "${mnt}/dtbs/"
+      single_dtb="$(basename "${d}")"
+      ndtb=$((ndtb+1))
+    done
+  fi
+  mkdir -p "${mnt}/loader/entries"
+  cat > "${mnt}/loader/loader.conf" <<EOF
+default holodor.conf
+EOF
+  {
+    echo "title Holodor OS"
+    echo "version ${krel}"
+    echo "linux /Image.gz"
+    [ -f "${mnt}/initrd.img" ] && echo "initrd /initrd.img"
+    [ "${ndtb}" -eq 1 ] && [ -n "${single_dtb}" ] && echo "devicetree /dtbs/${single_dtb}"
+    echo "options ${cmdline}"
+  } > "${mnt}/loader/entries/holodor.conf"
+  if [ -f "${POCKNIX_ROOT}/overlay/usr/share/holodor/splash.bmp" ]; then
+    mkdir -p "${mnt}/logo"
+    cp -f "${POCKNIX_ROOT}/overlay/usr/share/holodor/splash.bmp" "${mnt}/logo/splash.bmp"
+  fi
+  log "SD boot FAT: holodor_abl/ ($(ls "${mnt}/holodor_abl" | wc -l) files, ABL $(sha256sum "${mnt}/holodor_abl/abl_signed-${SOC^^}.elf" 2>/dev/null | cut -c1-12)), BLS loader/entries/holodor.conf (${krel}, ${ndtb} dtbs)"
 }
 
 firstboot_config() {
@@ -170,6 +217,9 @@ EOF
     if [ "${HOLODOR_RELEASE:-0}" != "1" ]; then
       sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' "${root}/etc/ssh/sshd_config"
     fi
+  fi
+  if [ -f "${root}/etc/pam.d/system-login" ]; then
+    sed -i 's/^\(-.*pam_lastlog2\.so\)/#\1/; s/^\(-.*pam_systemd_home\.so\)/#\1/' "${root}/etc/pam.d/system-login" 2>/dev/null || true
   fi
 
   # DEV-ONLY Wi-Fi preseed: any *.nmconnection in config/local/ (GITIGNORED — holds the PSK)
@@ -221,7 +271,9 @@ EOF
              "${root}/usr/local/bin/pocknix-expand-root" "${root}/usr/local/bin/pocknix-fancontrol" \
              "${root}/usr/local/bin/pocknix-volumed" "${root}/usr/local/bin/pocknix-powerd" \
              "${root}/usr/local/bin/pocknix-install-internal" \
-             "${root}/usr/local/bin/pocknix-uninstall-internal" 2>/dev/null || true
+             "${root}/usr/local/bin/pocknix-uninstall-internal" \
+             "${root}/usr/local/bin/pocknix-shutdown-splash" \
+             "${root}/usr/local/bin/pocknix-cutscene-wait" 2>/dev/null || true
   fi
 
   # --- non-root 'deck' session user ---
@@ -277,8 +329,8 @@ EOF
   # systemd-oomd: kill the worst cgroup under the user session when memory pressure stays high,
   # instead of letting zram swap the whole device into a stall (overlay user@.service.d + oomd.conf).
   chroot "${root}" systemctl enable systemd-oomd.service 2>/dev/null || true
-  # wifi-heal once at boot (cold boot sometimes comes up "limited": LAN, no internet)
-  chroot "${root}" systemctl enable pocknix-wifi-heal-boot.service 2>/dev/null || true
+  # wifi-heal event-driven watcher (recovers wedged ath11k/ath12k after firmware reset or post-wake roam)
+  chroot "${root}" systemctl enable pocknix-wifi-heal.service 2>/dev/null || true
   # thumbstick LED animator (reads the mode file Pocknix Control writes) + the boot-time
   # InputPlumber self-check (RC 20260927: nothing enabled the animator; upstream config stole the pad)
   chroot "${root}" systemctl enable pocknix-stick-leds.service pocknix-input-check.service pocknix-input-calibration.service 2>/dev/null || true
@@ -512,7 +564,7 @@ main() {
   leaked="$(find "${MNT}" -xdev \( -uid 1000 -o -gid 1000 \) ! -path "${MNT}/home/*" -print -quit)"
   [ -z "${leaked}" ] || die "host-owned (uid/gid 1000) path leaked into the image: ${leaked#${MNT}} — a host->rootfs rsync needs --chown=root:root"
   if [ "${HOLODOR_RELEASE:-0}" = "1" ]; then
-    leaked_wifi="$(find "${MNT}/etc/NetworkManager/system-connections" "${MNT}/var/lib/iwd" -maxdepth 1 -type f 2>/dev/null | head -n1)"
+    leaked_wifi="$({ find "${MNT}/etc/NetworkManager/system-connections" "${MNT}/var/lib/iwd" -maxdepth 1 -type f 2>/dev/null || true; } | head -n1)"
     [ -z "${leaked_wifi}" ] || die "RELEASE gate failed: Wi-Fi credential leaked into release image: ${leaked_wifi#${MNT}}"
     [ ! -e "${MNT}/etc/systemd/system/multi-user.target.wants/sshd.service" ] || die "RELEASE gate failed: sshd.service is enabled in release image"
   fi

@@ -91,6 +91,12 @@ export function Games({ config, setConfig }: { config: Config; setConfig: Dispat
   const storedProfile = values.fexProfile as string | undefined;
   const fexValue = storedProfile && presets[storedProfile] ? storedProfile : "default";
   const fexOptions = Object.entries(presets).map(([id, profile]) => ({ data: id, label: profile.label }));
+  const turnipList = config.turnipDrivers && config.turnipDrivers.length
+    ? config.turnipDrivers
+    : [{ id: "", label: "System default" }];
+  const turnipOptions = turnipList.map((d) => ({ data: d.id, label: d.label }));
+  const storedTurnip = String(values.turnipDriver ?? "");
+  const turnipValue = turnipOptions.some((option) => option.data === storedTurnip) ? storedTurnip : "";
   const storedPower = String(values.powerProfile ?? "");
   const powerValue = powerProfileOptions.some((option) => option.data === storedPower) ? storedPower : "";
   const storedLatency = String(values.audioLatency ?? "");
@@ -121,6 +127,7 @@ export function Games({ config, setConfig }: { config: Config; setConfig: Dispat
         {editingDefault || perGameEnabled ? (
           <>
             <SelectEdit label="Power Profile" value={powerValue} options={powerProfileOptions} onChange={(id) => patchSettings({ powerProfile: id })} />
+            <SelectEdit label="Turnip Driver" value={turnipValue} options={turnipOptions} onChange={(id) => patchSettings({ turnipDriver: id })} />
             <SelectEdit label="FEX Preset" value={fexValue} options={fexOptions} onChange={(id) => patchSettings({ fexProfile: id, fexFlags: {} })} />
             <SelectEdit label="Audio Buffer" value={audioValue} options={audioLatencyOptions} onChange={(id) => patchSettings({ audioLatency: id })} />
             <ToggleField

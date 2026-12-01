@@ -97,6 +97,39 @@ def main():
         changed = True
         print("[pocknix-steam] seeded BigPicture/LoggedOutHapticsEnabled = 1")
 
+    # Seed WebStorage/keyboard_layout = {"currentLayout":0,"selectedLayouts":[0]}
+    # in InstallConfigStore so the pre-login On-Screen Keyboard (Wi-Fi setup and
+    # Steam Sign-in page) starts on US English QWERTY (0) with only [0] active.
+    # Without this, Valve's KeyboardPersonalization.InitWithoutUser() leaves
+    # selectedLayouts as [] (unlike Init() for logged-in users, which calls
+    # AddValidKeyboardLayoutByLanguage()), causing the OSK to enable all 27
+    # built-in layouts on the Globe key and cycle straight into Dvorak (27),
+    # Colemak (28), QWERTY-International (26), and Bulgarian (1).
+    _, root_end = require_block(lines, "InstallConfigStore", 0, len(lines))
+    ws = find_block(lines, "WebStorage", 0, root_end)
+    kb_line = '\t\t"keyboard_layout"\t\t"{\\"currentLayout\\":0,\\"selectedLayouts\\":[0]}"\n'
+    if ws is None:
+        lines[root_end:root_end] = [
+            '\t"WebStorage"\n',
+            "\t{\n",
+            kb_line,
+            "\t}\n",
+        ]
+        changed = True
+        print("[pocknix-steam] seeded WebStorage/keyboard_layout = US QWERTY (0)")
+    elif not has_key_in_block(lines, "keyboard_layout", ws[0], ws[1]):
+        lines[ws[0] + 2:ws[0] + 2] = [kb_line]
+        changed = True
+        print("[pocknix-steam] seeded WebStorage/keyboard_layout = US QWERTY (0)")
+    else:
+        for idx in range(ws[0] + 2, ws[1]):
+            s = lines[idx].strip()
+            if s.startswith('"keyboard_layout"') and '\\"selectedLayouts\\":[]' in s:
+                lines[idx] = kb_line
+                changed = True
+                print("[pocknix-steam] reset uninitialized WebStorage/keyboard_layout to US QWERTY (0)")
+                break
+
     if HAS_COMPAT_TOOL:
         _, root_end = require_block(lines, "InstallConfigStore", 0, len(lines))
         software_start, software_end = require_block(lines, "Software", 0, root_end)
@@ -129,6 +162,34 @@ def main():
 
     if changed:
         CONFIG.write_text("".join(lines))
+
+    # Seed WebStorage/keyboard_haptic_preset = "1" (Low / 50ms Tick instead of
+    # Medium / 150ms Click) in each user's localconfig.vdf if not already set.
+    userdata_dir = pathlib.Path.home() / ".local/share/Steam/userdata"
+    if userdata_dir.is_dir():
+        for lc in userdata_dir.glob("*/config/localconfig.vdf"):
+            try:
+                lc_lines = lc.read_text().splitlines(keepends=True)
+                lc_root = find_block(lc_lines, "UserLocalConfigStore", 0, len(lc_lines))
+                if lc_root is None:
+                    continue
+                lc_ws = find_block(lc_lines, "WebStorage", lc_root[0], lc_root[1])
+                preset_line = '\t\t"keyboard_haptic_preset"\t\t"1"\n'
+                if lc_ws is None:
+                    lc_lines[lc_root[1]:lc_root[1]] = [
+                        '\t"WebStorage"\n',
+                        "\t{\n",
+                        preset_line,
+                        "\t}\n",
+                    ]
+                    lc.write_text("".join(lc_lines))
+                    print(f"[pocknix-steam] seeded WebStorage/keyboard_haptic_preset = 1 in {lc}")
+                elif not has_key_in_block(lc_lines, "keyboard_haptic_preset", lc_ws[0], lc_ws[1]):
+                    lc_lines[lc_ws[0] + 2:lc_ws[0] + 2] = [preset_line]
+                    lc.write_text("".join(lc_lines))
+                    print(f"[pocknix-steam] seeded WebStorage/keyboard_haptic_preset = 1 in {lc}")
+            except Exception as exc:
+                print(f"[pocknix-steam] warning: could not seed keyboard_haptic_preset in {lc}: {exc}")
 
 
 if __name__ == "__main__":

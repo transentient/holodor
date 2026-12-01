@@ -83,6 +83,7 @@ descendants() {  # pids under $1, including $1
 seen=""
 focused_reapers=""
 last_win769=""
+had_game_window=0
 while :; do
   for pid in $(pgrep -x reaper 2>/dev/null); do
     case " ${seen} " in *" ${pid} "*) continue ;; esac
@@ -102,75 +103,41 @@ while :; do
     fi
     seen="${seen} ${pid}"
   done
-  # Focus heal: when a Steam launch modal (413091) leaves GAMESCOPECTRL_BASELAYER_APPID as
-  # "413091, 769, <appid>" or "413091, <appid>, 769", gamescope/Steam can keep modal focus
-  # even after the game window maps in GAMESCOPE_FOCUSABLE_APPS (and Steam's volume OSD
-  # re-writes that stale list on every rocker press). Whenever <appid> is focusable and
-  # 413091 leads GAMESCOPECTRL_BASELAYER_APPID, promote <appid> to the front.
-  if [ -z "${last_win769}" ]; then
-    w769="$(DISPLAY=:0 xprop -root GAMESCOPE_FOCUSABLE_WINDOWS 2>/dev/null | sed -n 's/.*[= ] *\([0-9][0-9]*\), 769, .*/\1/p')"
-    [ -n "${w769}" ] && last_win769="${w769}"
+  # Focus self-heal & 60 Hz default refresh clamp:
+  #   1. Never strip STEAM_OVERLAY or STEAM_INPUT_FOCUS from Steam's window (769) while a game
+  #      is launching or running: if Steam displays a modal dialog (e.g. "playing on another
+  #      device" or cloud conflict), clearing STEAM_OVERLAY=0 / STEAM_INPUT_FOCUS=0 hides the
+  #      dialog after <2s and leaves the user with dead controls.
+  #   2. Conversely, if no game is running ([ -z "${seen}" ]) and only Steam (769) is in
+  #      GAMESCOPE_FOCUSABLE_APPS, ensure STEAM_INPUT_FOCUS on 769 has not been left at 0 by
+  #      an aborted launch.
+  props="$(DISPLAY=:0 xprop -root GAMESCOPE_FOCUSABLE_APPS GAMESCOPE_FOCUSABLE_WINDOWS GAMESCOPECTRL_BASELAYER_APPID GAMESCOPE_FOCUSED_APP_GFX GAMESCOPE_FOCUSED_APP GAMESCOPE_FPS_LIMIT 2>/dev/null)" || props=""
+  focusable_apps="$(printf '%s\n' "${props}" | sed -n 's/^GAMESCOPE_FOCUSABLE_APPS(CARDINAL) = //p' | tr -d ',')"
+  baselayer="$(printf '%s\n' "${props}" | sed -n 's/^GAMESCOPECTRL_BASELAYER_APPID(CARDINAL) = //p')"
+  w769="$(printf '%s\n' "${props}" | sed -n 's/.*GAMESCOPE_FOCUSABLE_WINDOWS(CARDINAL) = .* \([0-9][0-9]*\), 769, .*/\1/p')"
+  [ -z "${w769}" ] && w769="$(printf '%s\n' "${props}" | sed -n 's/.*GAMESCOPE_FOCUSABLE_WINDOWS(CARDINAL) = \([0-9][0-9]*\), 769, .*/\1/p')"
+  [ -n "${w769}" ] && last_win769="${w769}"
+  non_steam_apps="$(printf ' %s \n' "${focusable_apps}" | sed 's/[[:space:]][[:space:]]*/ /g; s/ 769 / /g; s/ 413091 / /g; s/^ *//; s/ *$//')"
+  if [ -n "${non_steam_apps}" ] || [ -n "${seen}" ]; then
+    had_game_window=1
   fi
-  if [ -n "${seen}" ]; then
-    props="$(DISPLAY=:0 xprop -root GAMESCOPE_FOCUSABLE_APPS GAMESCOPE_FOCUSABLE_WINDOWS GAMESCOPECTRL_BASELAYER_APPID GAMESCOPE_FOCUSED_APP_GFX GAMESCOPE_FOCUSED_APP GAMESCOPE_FPS_LIMIT 2>/dev/null)" || props=""
-    focusable_apps="$(printf '%s\n' "${props}" | sed -n 's/^GAMESCOPE_FOCUSABLE_APPS(CARDINAL) = //p' | tr -d ',')"
-    w769="$(printf '%s\n' "${props}" | sed -n 's/.*GAMESCOPE_FOCUSABLE_WINDOWS(CARDINAL) = .* \([0-9][0-9]*\), 769, .*/\1/p')"
-    [ -z "${w769}" ] && w769="$(printf '%s\n' "${props}" | sed -n 's/.*GAMESCOPE_FOCUSABLE_WINDOWS(CARDINAL) = \([0-9][0-9]*\), 769, .*/\1/p')"
-    [ -n "${w769}" ] && last_win769="${w769}"
-    case "${props}" in
-      *"GAMESCOPECTRL_BASELAYER_APPID(CARDINAL) = 413091, "*)
-        for pid in ${seen}; do
-          [ -r "/proc/${pid}/cmdline" ] || continue
-          appid="$( { tr '\0' ' ' < "/proc/${pid}/cmdline"; } 2>/dev/null | sed -n 's/.*SteamLaunch AppId=\([0-9][0-9]*\).*/\1/p')"
-          [ -n "${appid}" ] || continue
-          case " ${focusable_apps} " in
-            *" ${appid} "*)
-              DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID "${appid},769" >/dev/null 2>&1 || true
-              if [ -n "${last_win769}" ]; then
-                DISPLAY=:0 xprop -id "${last_win769}" -f STEAM_INPUT_FOCUS 32c -set STEAM_INPUT_FOCUS 0 >/dev/null 2>&1 || true
-                DISPLAY=:0 xprop -id "${last_win769}" -f STEAM_OVERLAY 32c -set STEAM_OVERLAY 0 >/dev/null 2>&1 || true
-              fi
-              echo "pocknix-game-affinity: promoted AppId=${appid} ahead of 769 in GAMESCOPECTRL_BASELAYER_APPID"
-              ;;
-          esac
-        done
-        ;;
-    esac
-    # When a newly launched game first maps in GAMESCOPE_FOCUSABLE_APPS, clear any stale
-    # STEAM_INPUT_FOCUS=1 left on Steam's 769 window from an interrupted launch modal or
-    # prior killed session. Done once per reaper (tracked in focused_reapers) so opening
-    # the Steam/QAM overlay later during gameplay is never disturbed.
-    for pid in ${seen}; do
-      case " ${focused_reapers} " in *" ${pid} "*) continue ;; esac
-      [ -r "/proc/${pid}/cmdline" ] || continue
-      appid="$( { tr '\0' ' ' < "/proc/${pid}/cmdline"; } 2>/dev/null | sed -n 's/.*SteamLaunch AppId=\([0-9][0-9]*\).*/\1/p')"
-      [ -n "${appid}" ] || continue
-      case " ${focusable_apps} " in
-        *" ${appid} "*)
-          focused_reapers="${focused_reapers} ${pid}"
-          if [ -n "${last_win769}" ]; then
-            DISPLAY=:0 xprop -id "${last_win769}" -f STEAM_INPUT_FOCUS 32c -set STEAM_INPUT_FOCUS 0 >/dev/null 2>&1 || true
-            DISPLAY=:0 xprop -id "${last_win769}" -f STEAM_OVERLAY 32c -set STEAM_OVERLAY 0 >/dev/null 2>&1 || true
-            echo "pocknix-game-affinity: cleared stale STEAM_INPUT_FOCUS=1 on Steam window ${last_win769} for AppId=${appid}"
-          fi
-          ;;
-      esac
-    done
-    if [ "${POCKNIX_GAMESCOPE_REFRESH_DEFAULT_LOWEST:-0}" = 1 ]; then
-      case "${props}" in
-        *"GAMESCOPE_FPS_LIMIT(CARDINAL) = 120"*)
-          for pid in ${seen}; do
-            [ -r "/proc/${pid}/cmdline" ] || continue
-            appid="$( { tr '\0' ' ' < "/proc/${pid}/cmdline"; } 2>/dev/null | sed -n 's/.*SteamLaunch AppId=\([0-9][0-9]*\).*/\1/p')"
-            [ -n "${appid}" ] || continue
-            if ! grep -q '"refresh120"[[:space:]]*:[[:space:]]*true' "${HOME:-/home/deck}/.config/pocknix/tweaks/${appid}.json" 2>/dev/null; then
-              DISPLAY=:0 xprop -root -f GAMESCOPE_FPS_LIMIT 32c -set GAMESCOPE_FPS_LIMIT "${POCKNIX_PANEL_REFRESH:-60}" >/dev/null 2>&1 || true
-              echo "pocknix-game-affinity: clamped GAMESCOPE_FPS_LIMIT to ${POCKNIX_PANEL_REFRESH:-60} for AppId=${appid} (default_lowest=1)"
-            fi
-          done
-          ;;
-      esac
+  if [ "${focusable_apps}" = "769" ] && [ -z "${non_steam_apps}" ] && { [ "${had_game_window}" = 1 ] || [ "${checked_idle_focus:-0}" = 0 ]; }; then
+    prev_had_game="${had_game_window}"
+    had_game_window=0
+    [ -z "${seen}" ] && checked_idle_focus=1
+    if [ -n "${last_win769}" ]; then
+      sif="$(DISPLAY=:0 xprop -id "${last_win769}" STEAM_INPUT_FOCUS 2>/dev/null | sed -n 's/.*= *\([0-9][0-9]*\).*/\1/p')"
+      if [ "${sif}" = "0" ]; then
+        DISPLAY=:0 xprop -id "${last_win769}" -f STEAM_INPUT_FOCUS 32c -set STEAM_INPUT_FOCUS 1 >/dev/null 2>&1 || true
+        echo "pocknix-game-affinity: restored STEAM_INPUT_FOCUS=1 on Steam window ${last_win769} (game window closed)"
+      fi
     fi
+    if [ "${prev_had_game}" = 1 ] && [ -n "${baselayer}" ] && [ "${baselayer}" != "769" ] && [ "${baselayer}" != "413091, 769" ] && [ "${baselayer}" != "413091" ]; then
+      DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID 769 >/dev/null 2>&1 || true
+      echo "pocknix-game-affinity: reset stale GAMESCOPECTRL_BASELAYER_APPID (${baselayer} -> 769)"
+    fi
+  elif [ -n "${seen}" ]; then
+    checked_idle_focus=0
   fi
   if [ "${PIN_CPUS}" = 1 ]; then
     # Steam UI: pin every steamwebhelper we have not seen yet (Steam sets its own mask at launch)

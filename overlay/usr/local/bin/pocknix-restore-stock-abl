@@ -18,33 +18,37 @@
 # (the rocknix_abl folder on the SD card).
 #
 # Where the backups come from (first hit wins, or --from DIR):
-#   /flash/rocknix_abl            the SD card's boot partition (backup_abl.sh copies there)
-#   /flash/rocknix_abl/<SOC>      the same folder in the ROCKNIX/ArmadaOS kit layout (their
+#   /flash/holodor_abl            the SD card's boot partition (backup_abl.sh copies there)
+#   /flash/rocknix_abl[/<SOC>]    legacy folder or the ROCKNIX/ArmadaOS kit layout (their
 #                                 backup_abl.sh writes into a per-SoC subfolder, e.g. SM8750)
 #   /var/lib/holodor/abl-backup   the copy the internal installer kept on the rootfs
-#   <internal boot FAT>/abl-backup   the copy the installer kept on the internal ROCKNIX FAT
-#   <any mounted removable drive>/rocknix_abl[/<SOC>]   a USB drive or second card holding the
-#                                 rocknix_abl folder copied from an ArmadaOS/ROCKNIX card or a PC
+#   <internal boot FAT>/abl-backup   the copy the installer kept on the internal boot FAT
+#   <any mounted removable drive>/{holodor_abl,rocknix_abl}[/<SOC>]   a USB drive or second card
 # --from DIR accepts the folder holding abl_a.img/abl_b.img, or its parent (the <SOC> subfolder
-# is tried too), so pointing at a whole rocknix_abl folder works.
+# is tried too), so pointing at a whole holodor_abl or rocknix_abl folder works.
 #
 # Usage: pocknix-restore-stock-abl [--from DIR] [--dry-run] [--yes]
 #        pocknix-restore-stock-abl --find [--from DIR]   # print backup_dir=<dir|none> (+ why), no writes
 set -euo pipefail
+# pkexec sanitizes PATH to /usr/sbin:/usr/bin:/sbin:/bin, stripping /usr/local/bin where
+# sibling helpers (pocknix-clear-frp, etc.) live.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 [ -r /usr/lib/pocknix/device.conf ] && . /usr/lib/pocknix/device.conf
 [ -r /etc/pocknix/device.conf ] && . /etc/pocknix/device.conf
 DEVICE="${POCKNIX_INTERNAL_DISK:-/dev/sda}"
 BOOT_FAT_LABEL="${POCKNIX_BOOT_FAT_LABEL:-HOLODOR}"; LEGACY_BOOT_FAT_LABEL="ROCKNIX"   # internal boot FAT label (installs before 2026-09-17 used ROCKNIX)
 SOC_UC="${POCKNIX_SOC:-sm8750}"; SOC_UC="${SOC_UC^^}"
-SHIPPED_ELF="/usr/share/bootloader/rocknix_abl/abl_signed-${SOC_UC}.elf"   # what flash_abl.sh writes; a backup equal to it is not stock
+SHIPPED_ELF="/usr/share/bootloader/holodor_abl/abl_signed-${SOC_UC}.elf"   # what flash_abl.sh writes; a backup equal to it is not stock
+[ -f "$SHIPPED_ELF" ] || SHIPPED_ELF="/usr/share/bootloader/rocknix_abl/abl_signed-${SOC_UC}.elf"
 ABL_CATALOG="${POCKNIX_ABL_CATALOG:-/usr/share/holodor/rocknix-abl-releases.tsv}"   # every ROCKNIX ABL release: version, soc, size, sha256-of-prefix
 ABL_A="/dev/disk/by-partlabel/abl_a"; ABL_B="/dev/disk/by-partlabel/abl_b"
 
-FROM=""; DRY_RUN=0; ASSUME_YES=0; FIND=0
+FROM=""; DRY_RUN=0; ASSUME_YES=0; FIND=0; STAGE_TO=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --from) FROM="${2:-}"; shift ;;
+    --stage-to) STAGE_TO="${2:-}"; shift ;;
     --dry-run) DRY_RUN=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --find) FIND=1 ;;
@@ -74,7 +78,7 @@ check_img() {
     echo "this is the ROCKNIX ABL ${rel}, not a stock backup (taken after a bootloader flash, or an ArmadaOS/ROCKNIX card)"; return 1
   fi
   if [ -f "$SHIPPED_ELF" ] && cmp -s -n "$(stat -c %s "$SHIPPED_ELF")" "$f" "$SHIPPED_ELF"; then
-    echo "this is the ROCKNIX ABL, not a stock backup (taken after the flash?)"; return 1
+    echo "this is the Holodor ABL, not a stock backup (taken after the flash?)"; return 1
   fi
   echo ok
 }
@@ -111,14 +115,15 @@ trap cleanup EXIT
 candidates=()
 if [ -n "$FROM" ]; then
   # the folder itself, or its per-SoC subfolder (ROCKNIX/ArmadaOS kits back up into rocknix_abl/<SOC>)
-  candidates=("$FROM" "$FROM/$SOC_UC" "$FROM/rocknix_abl" "$FROM/rocknix_abl/$SOC_UC")
+  candidates=("$FROM" "$FROM/$SOC_UC" "$FROM/holodor_abl" "$FROM/holodor_abl/$SOC_UC" "$FROM/rocknix_abl" "$FROM/rocknix_abl/$SOC_UC")
 else
-  candidates=(/flash/rocknix_abl "/flash/rocknix_abl/$SOC_UC" /var/lib/holodor/abl-backup)
+  candidates=(/flash/holodor_abl "/flash/holodor_abl/$SOC_UC" /flash/abl-backup /flash/rocknix_abl "/flash/rocknix_abl/$SOC_UC" /var/lib/holodor/abl-backup)
   # any mounted removable drive (udisks mounts under /run/media/<user>/<label>): a USB drive or a
-  # second card carrying the rocknix_abl folder from an ArmadaOS/ROCKNIX card or a PC copy
+  # second card carrying the holodor_abl or rocknix_abl folder
   for m in /run/media/*/* /media/*; do
-    [ -d "$m" ] && [ -d "$m/rocknix_abl" ] || continue
-    candidates+=("$m/rocknix_abl" "$m/rocknix_abl/$SOC_UC")
+    [ -d "$m" ] || continue
+    [ -d "$m/holodor_abl" ] && candidates+=("$m/holodor_abl" "$m/holodor_abl/$SOC_UC")
+    [ -d "$m/rocknix_abl" ] && candidates+=("$m/rocknix_abl" "$m/rocknix_abl/$SOC_UC")
   done
   # the internal boot FAT (not mounted when booted from the SD): mount it read-only
   int_fat="$( { blkid -t LABEL="$BOOT_FAT_LABEL" -o device 2>/dev/null; blkid -t LABEL="$LEGACY_BOOT_FAT_LABEL" -o device 2>/dev/null; } | grep "^${DEVICE}" | head -1 || true)"
@@ -137,12 +142,19 @@ for d in "${candidates[@]}"; do
   reasons+=("$d: abl_a $ra; abl_b $(check_img "$d/abl_b.img" || true)")
 done
 if [ "${#reasons[@]}" -eq 0 ] && [ -z "$DIR" ]; then
-  if [ -n "$FROM" ]; then reasons+=("$FROM: not a folder, and no rocknix_abl folder inside it"); else reasons+=("no rocknix_abl folder found on the SD card, in the install, or on a plugged-in drive"); fi
+  if [ -n "$FROM" ]; then reasons+=("$FROM: not a folder, and no holodor_abl / rocknix_abl folder inside it"); else reasons+=("no holodor_abl or rocknix_abl folder found on the SD card, in the install, or on a plugged-in drive"); fi
 fi
 [ "$CATALOG_ROWS" -gt 0 ] || warn "bootloader release catalog unreadable ($ABL_CATALOG): cannot tell a ROCKNIX ABL backup from stock by version"
 
 if [ "$FIND" = 1 ]; then
   if [ -n "$DIR" ]; then
+    if [ -n "$STAGE_TO" ]; then
+      mkdir -p "$STAGE_TO"
+      if [ "$(realpath -m "$DIR")" != "$(realpath -m "$STAGE_TO")" ]; then
+        cp -f "$DIR/abl_a.img" "$DIR/abl_b.img" "$STAGE_TO/"
+      fi
+      ( cd "$STAGE_TO" && sha256sum abl_a.img abl_b.img > SHA256SUMS )
+    fi
     echo "backup_dir=$DIR"; echo "abl_a_sha256=$(sha256sum "$DIR/abl_a.img" | cut -c1-16)"; echo "abl_b_sha256=$(sha256sum "$DIR/abl_b.img" | cut -c1-16)"
   else
     echo "backup_dir=none"; for r in "${reasons[@]}"; do echo "reason=$r"; done
@@ -164,7 +176,7 @@ say "  Android factory-reset-protection marker: ${frp_state:-unknown} (cleared f
 if [ "$DRY_RUN" = 1 ]; then say "--dry-run: no changes made."; exit 0; fi
 if [ "$ASSUME_YES" != 1 ]; then
   echo
-  echo "  This replaces the ROCKNIX boot menu with your saved STOCK bootloader on both slots."
+  echo "  This replaces the Holodor boot menu with your saved STOCK bootloader on both slots."
   echo "  The device will boot straight into Android. Holodor becomes unbootable until you"
   echo "  run flash_abl.sh from Android again."
   read -rp "Type 'RESTORE' to proceed: " ans || die "no input"

@@ -9,7 +9,7 @@
 # updater patch (pacman owns updates; upstream's updater would download the x86 binary into cwd).
 pkgname=decky-loader
 pkgver=3.3.0
-pkgrel=1
+pkgrel=3 # 3 (2026-11-24): re-render RouterHook's routerNode fiber in place via childLanes/memoizedProps invalidation instead of returning null from ErrorBoundary.render() in _deckyForceRerender(), eliminating the full GamepadUI React tree unmount that flashed Valve's Steam logo spinner and remounted <Login> right after the Sign-In page appeared. / 2 (2026-11-11): wait for Steam's startup movie (bPlayingStartupMovie) to finish in RouterHook.patchGamepadRouter() before triggering _deckyForceRerender() so Decky does not unmount the GamepadUI React tree mid-animation and cut off startup video/audio.
 pkgdesc="Plugin loader for Steam's gamepad UI (Decky), native Python build"
 arch=('any')
 url="https://github.com/SteamDeckHomebrew/decky-loader"
@@ -45,6 +45,70 @@ prepare() {
   # would have written it; poetry-core picks it up as package data.
   rm -rf backend/decky_loader/static
   cp -a "${srcdir}/static" backend/decky_loader/static
+  # Re-render RouterHook's routerNode in place without returning null from ErrorBoundary.render():
+  # upstream _deckyForceRerender() returned null from the top-level ErrorBoundary for 1 commit,
+  # which unmounted the entire GamepadUI React tree (cutting off StartupMovie or remounting o.Is
+  # + <Login> right after the Sign-In screen appeared, flashing Valve's full-screen Steam logo).
+  python - <<'PYEOF'
+import glob, sys
+patched_eb = 0
+patched_rt = 0
+eb_target = (
+    "            if (this.state._deckyForceRerender) {\n"
+    "                const stateClone = { ...this.state, _deckyForceRerender: null };\n"
+    "                this.setState(stateClone);\n"
+    "                return null;\n"
+    "            }\n"
+)
+eb_replacement = (
+    "            if (this.state._deckyForceRerender) {\n"
+    "                return callOriginal;\n"
+    "            }\n"
+)
+eb_fn_target = (
+    "        ErrorBoundary.prototype._deckyForceRerender = function () {\n"
+    "            this.setState({ ...this.state, _deckyForceRerender: true });\n"
+    "        };"
+)
+eb_fn_replacement = (
+    "        ErrorBoundary.prototype._deckyForceRerender = function (targetFiber) {\n"
+    "            const ALL_LANES = 0x3fffffff;\n"
+    "            for (let f = targetFiber; f; f = f.return) {\n"
+    "                f.lanes = (f.lanes || 0) | ALL_LANES;\n"
+    "                f.childLanes = (f.childLanes || 0) | ALL_LANES;\n"
+    "                if (f.alternate) {\n"
+    "                    f.alternate.lanes = (f.alternate.lanes || 0) | ALL_LANES;\n"
+    "                    f.alternate.childLanes = (f.alternate.childLanes || 0) | ALL_LANES;\n"
+    "                }\n"
+    "                if (f.stateNode === this) break;\n"
+    "            }\n"
+    "            for (const tf of [targetFiber, targetFiber?.child]) {\n"
+    "                if (tf && tf.memoizedProps && typeof tf.memoizedProps === 'object') {\n"
+    "                    tf.memoizedProps = { ...tf.memoizedProps, _deckyRev: {} };\n"
+    "                }\n"
+    "                if (tf?.alternate?.memoizedProps && typeof tf.alternate.memoizedProps === 'object') {\n"
+    "                    tf.alternate.memoizedProps = { ...tf.alternate.memoizedProps, _deckyRev: {} };\n"
+    "                }\n"
+    "            }\n"
+    "            this.forceUpdate();\n"
+    "        };"
+)
+rt_target = "            errorBoundaryNode?.stateNode?._deckyForceRerender?.();"
+rt_replacement = "            errorBoundaryNode?.stateNode?._deckyForceRerender?.(routerNode);"
+for p in glob.glob("backend/decky_loader/static/chunk-*.js"):
+    with open(p, "r", encoding="utf-8") as f:
+        s = f.read()
+    if eb_target in s and eb_fn_target in s:
+        s = s.replace(eb_target, eb_replacement, 1).replace(eb_fn_target, eb_fn_replacement, 1)
+        patched_eb += 1
+    if rt_target in s:
+        s = s.replace(rt_target, rt_replacement)
+        patched_rt += 1
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+if patched_eb != 1 or patched_rt != 1:
+    sys.exit(f"decky-loader: expected 1 chunk patched (eb={patched_eb}, rt={patched_rt})")
+PYEOF
 }
 
 build() {

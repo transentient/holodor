@@ -58,7 +58,7 @@ if [ "$ASSUME_YES" != 1 ]; then
 
   Android's factory-reset-protection marker is set (a Google account or screen lock was
   used on this device). After a userdata wipe, Android would demand the old account, and
-  the Odin 3's setup screen cannot accept it, which locks Android out.
+  this device's setup screen cannot accept it, which locks Android out.
   Clearing the marker writes zeros to the ${size}-byte 'frp' partition. Nothing else changes.
 
 EOF

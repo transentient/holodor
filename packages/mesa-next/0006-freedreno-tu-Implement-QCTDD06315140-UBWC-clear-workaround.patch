@@ -39,42 +39,6 @@ Backported from Mesa MR !44882.
      )
  
  a6xx_gen1_low_magic_regs = dict(
---- a/src/gallium/drivers/freedreno/freedreno_resource.c
-+++ b/src/gallium/drivers/freedreno/freedreno_resource.c
-@@ -185,6 +185,23 @@
-    return ret;
- }
- 
-+static bool
-+needs_ubwc_clear(struct fd_screen *screen, enum pipe_format pfmt, int nr_samples)
-+{
-+   if (!screen->info->props.ubwc_clear_quirk)
-+      return false;
-+
-+   if (util_format_get_blocksize(pfmt) != 2)
-+      return false;
-+
-+   /* For r8g8 formats, only needed for MSAA 2x+ */
-+   if ((util_format_get_nr_components(pfmt) == 2) && (nr_samples < 2))
-+      return false;
-+
-+   /* Needed for all other 16b formats: */
-+   return true;
-+}
-+
- static void
- realloc_bo(struct fd_resource *rsc, uint32_t size)
- {
-@@ -217,7 +234,8 @@
-     * around the issue, but any memset value seems to.
-     */
-    if (rsc->layout.ubwc) {
--      rsc->needs_ubwc_clear = true;
-+      rsc->needs_ubwc_clear =
-+         needs_ubwc_clear(screen, prsc->format, prsc->nr_samples);
-    }
- 
-    util_range_set_empty(&rsc->valid_buffer_range);
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
 @@ -342,6 +342,21 @@

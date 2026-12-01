@@ -34,9 +34,14 @@ src=$(findmnt -nro SOURCE /); src=$(readlink -f "${src}")
 if ! parse_root "${src}"; then
   # findmnt may say /dev/root this early (kernel-mounted root, no initrd): fall back to the cmdline
   pu=$(sed -n 's/.*root=PARTUUID=\([0-9a-fA-F-]*\).*/\1/p' /proc/cmdline)
-  src2=$( [ -n "${pu}" ] && blkid -t PARTUUID="${pu}" -o device 2>/dev/null | head -1 )
+  lbl=$(sed -n 's/.*root=LABEL=\([^ ]*\).*/\1/p' /proc/cmdline)
+  dev=$(sed -n 's/.*root=\(\/dev\/[^ ]*\).*/\1/p' /proc/cmdline)
+  src2=""
+  [ -n "${pu}" ] && src2=$(blkid -t PARTUUID="${pu}" -o device 2>/dev/null | head -1 || true)
+  [ -z "${src2}" ] && [ -n "${lbl}" ] && src2=$(blkid -t LABEL="${lbl}" -o device 2>/dev/null | head -1 || true)
+  [ -z "${src2}" ] && [ -n "${dev}" ] && [ -b "${dev}" ] && src2="${dev}"
   if [ -n "${src2}" ] && parse_root "${src2}"; then
-    log "root '${src}' resolved via cmdline PARTUUID to ${src2}"; src=${src2}
+    log "root '${src}' resolved via cmdline to ${src2}"; src=${src2}
   else
     log "cannot parse root device '${src}' — NOT stamping (inquisitor 2026-10-10: a stamp here would leave the root small forever); retrying next boot"; exit 0
   fi
@@ -67,9 +72,6 @@ fi
 resize2fs "${src}" >> "${LOGF}" 2>&1 || log "resize2fs returned non-zero (already at max?)"
 sync; sync
 
-stamp "resized ${src} on $(date -u +%FT%TZ), rebooting"
-# (No fsck on the next boot: the kernel cmdline mounts root rw, so systemd-fsck-root never runs;
-# a /forcefsck here would be inert. Verify a card offline on fusor: e2fsck -fn.)
-log "done — root filesystem expanded to fill the disk; rebooting so the grown filesystem is read cold"
-systemctl --no-block reboot
+stamp "resized ${src} on $(date -u +%FT%TZ)"
+log "done — root filesystem expanded online to fill the disk (continuing boot without reboot)"
 exit 0

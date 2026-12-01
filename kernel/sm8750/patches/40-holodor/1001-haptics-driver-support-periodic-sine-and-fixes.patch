@@ -32,7 +32,7 @@
  	if (chip->wa_flags & SW_CTRL_HBST) {
  		if (en) {
  			rc = haptics_boost_vreg_enable(chip, true);
-@@ -3181,12 +3188,36 @@
+@@ -3181,12 +3188,49 @@
  }
  
  static int haptics_upload_effect(struct input_dev *dev,
@@ -54,6 +54,19 @@
 +		new_effect.replay.length = 30000; //30 s (it should be infinite)
 +
 +	new_effect.u.constant.level = clamp(effect->u.periodic.magnitude, 0, 0x7FFF); //Maximum is 0x7FFF
++
++	/*
++	 * InputPlumber's deck-uhid target translates Steam's HapticType::Click
++	 * (used by the default Medium keyboard preset, including on the pre-login
++	 * Sign-in screen before any user localconfig.vdf exists) into a 150 ms
++	 * FF_SINE pulse at 80% magnitude, which is 3x too long on the Odin 3 LRA.
++	 * Map that 150 ms Click pulse to the 50 ms / 54% Tick profile.
++	 */
++	if (new_effect.replay.length == 150) {
++		new_effect.replay.length = 50;
++		if (new_effect.u.constant.level > 0x4480)
++			new_effect.u.constant.level = 0x4480;
++	}
 +
 +	return haptics_upload_effect(dev, &new_effect, old);
 +}

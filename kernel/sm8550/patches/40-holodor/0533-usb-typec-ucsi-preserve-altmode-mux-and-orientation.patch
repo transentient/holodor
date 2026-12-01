@@ -1,0 +1,88 @@
+From: Holodor <holodor@bonesaw.com>
+Date: Wed, 28 Oct 2026 23:00:00 +0900
+Subject: [PATCH] usb: typec: ucsi: preserve altmode mux and connector_status orientation
+
+On Qualcomm pmic_glink platforms (such as SM8550 and SM8750), DisplayPort
+Alt Mode and USB Type-C mux/retimer state are managed by pmic_glink_altmode
+via USBC_NOTIFY_IND rather than UCSI (UCSI_CAP_ALT_MODE_DETAILS is not set).
+
+Two UCSI core paths clobber the mux and orientation state configured by
+pmic_glink_altmode and ucsi_glink:
+
+1. ucsi_partner_change() unconditionally calls
+   typec_set_mode(con->port, TYPEC_STATE_USB) whenever PARTNER_FLAG_USB is
+   set, and ucsi_unregister_partner() calls typec_set_mode(TYPEC_STATE_SAFE).
+   On SM8550 boards using gpio-sbu-mux (which registers both a mode-switch
+   and orientation-switch), ucsi_partner_change() runs after
+   pmic_glink_altmode_worker() has configured TYPEC_DP_STATE_D, resetting
+   the QMP combo PHY and disabling the SBU AUX mux GPIO (gpio140 -> high).
+   Guard UCSI port mode switching on UCSI_CAP_ALT_MODE_DETAILS and
+   !UCSI_CONSTAT(con, PARTNER_FLAG_ALT_MODE).
+
+2. ucsi_orientation() runs on UCSI v2.0+ after ucsi->ops->connector_status()
+   and reads bit 86 (UCSI_CONSTAT_ORIENTATION), which Qualcomm's UCSI
+   firmware leaves as 0 (NORMAL), overwriting the actual CC orientation set
+   by pmic_glink_ucsi_connector_status() / pmic_glink_altmode when a cable
+   is plugged in reverse orientation. Skip ucsi_orientation() when the
+   driver provides a connector_status() callback.
+
+Signed-off-by: Holodor <holodor@bonesaw.com>
+---
+ drivers/usb/typec/ucsi/ucsi.c | 29 +++++++++++++++++------------
+ 1 file changed, 17 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -1034,7 +1034,8 @@ static int ucsi_check_connector_capability(struct ucsi_connector *con)
+ 
+ static void ucsi_orientation(struct ucsi_connector *con)
+ {
+-	if (con->ucsi->version < UCSI_VERSION_2_0)
++	if (con->ucsi->version < UCSI_VERSION_2_0 ||
++	    con->ucsi->ops->connector_status)
+ 		return;
+ 
+ 	if (!UCSI_CONSTAT(con, CONNECTED)) {
+@@ -1142,7 +1143,8 @@ static void ucsi_unregister_partner(struct ucsi_connector *con)
+ 	if (!con->partner)
+ 		return;
+ 
+-	typec_set_mode(con->port, TYPEC_STATE_SAFE);
++	if (con->ucsi->cap.features & UCSI_CAP_ALT_MODE_DETAILS)
++		typec_set_mode(con->port, TYPEC_STATE_SAFE);
+ 	if (con->ucsi->ops->remove_partner_altmodes)
+ 		con->ucsi->ops->remove_partner_altmodes(con);
+ 
+@@ -1177,16 +1179,19 @@ static void ucsi_partner_change(struct ucsi_connector *con)
+ 	}
+ 
+ 	if (UCSI_CONSTAT(con, CONNECTED)) {
+-		switch (UCSI_CONSTAT(con, PARTNER_TYPE)) {
+-		case UCSI_CONSTAT_PARTNER_TYPE_DEBUG:
+-			typec_set_mode(con->port, TYPEC_MODE_DEBUG);
+-			break;
+-		case UCSI_CONSTAT_PARTNER_TYPE_AUDIO:
+-			typec_set_mode(con->port, TYPEC_MODE_AUDIO);
+-			break;
+-		default:
+-			if (UCSI_CONSTAT(con, PARTNER_FLAG_USB))
+-				typec_set_mode(con->port, TYPEC_STATE_USB);
++		if (con->ucsi->cap.features & UCSI_CAP_ALT_MODE_DETAILS) {
++			switch (UCSI_CONSTAT(con, PARTNER_TYPE)) {
++			case UCSI_CONSTAT_PARTNER_TYPE_DEBUG:
++				typec_set_mode(con->port, TYPEC_MODE_DEBUG);
++				break;
++			case UCSI_CONSTAT_PARTNER_TYPE_AUDIO:
++				typec_set_mode(con->port, TYPEC_MODE_AUDIO);
++				break;
++			default:
++				if (UCSI_CONSTAT(con, PARTNER_FLAG_USB) &&
++				    !UCSI_CONSTAT(con, PARTNER_FLAG_ALT_MODE))
++					typec_set_mode(con->port, TYPEC_STATE_USB);
++			}
+ 		}
+ 
+ 		if (((con->ucsi->version >= UCSI_VERSION_3_0 &&
+-- 
+2.47.0

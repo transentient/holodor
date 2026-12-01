@@ -31,37 +31,38 @@ A quick heads-up about your first boot: Holodor will download Steam and let it u
     * **Linux or Mac:** `zstd -d holodor-rp5-*.img.zst`, then `sudo dd if=holodor-rp5-*.img of=/dev/sdX bs=4M conv=fsync status=progress`. Triple-check `/dev/sdX`; this erases the target disk.
     * **Windows:** Decompress with 7-Zip 24.01 or newer (or PeaZip), then write the `.img` with Rufus or balenaEtcher. USBImager writes the `.img.zst` directly.
     * If your tool offers to verify the write, let it.
-4. Your PC will now show a small partition on the card containing a folder named `rocknix_abl`. Leave it there; Part II uses it.
+4. Your PC will now show a small partition on the card containing a folder named `holodor_abl`. Leave it there; Part II uses it.
 
 ---
 
 ## Part II - Set up the Retroid Pocket 5 boot menu (one time, from stock Android)
 
-This flashes the ROCKNIX bootloader for the RP5 (the SM8250 build; it refuses to run on any other chip). It replaces two tiny bootloader partitions, backed up first. Android is not wiped or modified.
+This flashes the Holodor bootloader (based on OpenABL) for the RP5 (the SM8250 build; it refuses to run on any other chip). It replaces two tiny bootloader partitions, backed up first. Android is not wiped or modified.
 
 1. Remove your Google account: **Settings** > **Passwords, passkeys & accounts** > your account > **Remove account**. Remove your screen lock: **Settings** > **Security** > **Screen lock** > **None**.
     * If these stay on, Android locks you out after the factory reset in Part IV. Add them back once Holodor is installed.
 2. If Android offers a system update, decline it.
 3. Insert the prepared SD card into the RP5 while Android is running. If asked how to use the card, choose portable storage.
-4. Open the Android **Files** app, go to the SD card, and copy the whole `rocknix_abl` folder to the top level of **Internal storage**.
-5. Back up your bootloader: **Settings** > **Handheld Settings** > **Advanced** > **Run script as Root** > `Internal storage/rocknix_abl/backup_abl.sh`.
-    * The script runner reports success even when it failed. Check: the `rocknix_abl` folder on the SD card must now contain `abl_a.img` and `abl_b.img` (about 1 MB each).
+4. Open the Android **Files** app, go to the SD card, and copy the whole `holodor_abl` folder to the top level of **Internal storage**.
+5. Back up your bootloader: **Settings** > **Handheld Settings** > **Advanced** > **Run script as Root** > `Internal storage/holodor_abl/backup_abl.sh`.
+    * The script runner reports success even when it failed. Check: the `holodor_abl` folder on the SD card must now contain `abl_a.img` and `abl_b.img` (about 1 MB each).
     * Copy those two files to your PC. There is nowhere to download a stock RP5 bootloader.
-6. Flash the new bootloader: **Run script as Root** > `flash_abl.sh`. The script checks that it is running on an SM8250 device and stops with a message if it is not.
-7. Power off the RP5 (hold Power, choose Power off, wait ten seconds). Hold **Volume Down** and press **Power**. A text boot menu appears. If Android boots instead, repeat step 6.
+6. Flash the new bootloader: **Run script as Root** > `flash_abl.sh`. The script checks that it is running on an SM8250 device and stops with a message if it is not. You can also optionally tap `BootHolodor.apk` inside `holodor_abl` in the Files app to install a one-tap **Holodor** launcher icon in Android.
+7. Power off the RP5 (hold Power, choose Power off, wait ten seconds). Hold **Volume Up** and press **Power**. A graphical boot menu appears (navigate with the D-Pad and A/B buttons, or Volume keys and Power; note that **Volume Down** + **Power** enters Fastboot rescue mode). If Android boots instead, repeat step 6.
 8. In the boot menu, open **System Stats**. If it lists your SD card, the card works. If it says no card is inserted, repeat Part I with a different card.
 9. In the boot menu, find the **device model** setting and pick the entry that matches your screen: **Retroid Pocket 5** or **Retroid Pocket 5 Visionox**. If the screen stays black after the boot logo in Part III, you picked the other one; come back and switch.
 
-*To boot Android later: open the boot menu, set the boot mode to Android, and start.*
+*Switching between Holodor and Android later: in Steam, open **Steam menu** > **Power** > **Boot to Android**. From Android, tap the **Holodor** app (from `BootHolodor.apk`) or hold **Volume Up** while powering on to open the boot menu.*
 
 ---
 
 ## Part III - First boot of the Retroid Pocket 5 from the SD card
 
-1. Hold **Volume Down** and press **Power**. In the boot menu, set the boot mode to **Linux** and the boot source to **SD card**.
-2. After the boot logo, the screen goes dark for up to two minutes while Holodor expands the file system on the card. Let it finish.
+1. Tap the **Holodor** app in Android, or hold **Volume Up** and press **Power** to open the boot menu, set the boot mode to **Linux** and the boot source to **SD card**, and start.
+2. After the boot logo, the screen goes dark briefly while Holodor expands the file system on the card. Let it finish.
 3. The device needs an internet connection on first boot to download Steam:
-    * **wifi.txt (Recommended):** Put the SD card back in your PC's card reader. Open the small visible drive (the one with the `rocknix_abl` folder) and create a plain text file named `wifi.txt` containing:
+    * **On-screen Wi-Fi picker (Easiest):** Just boot! Right after the boot animation, Holodor opens a controller-friendly Wi-Fi screen with an on-screen keyboard so you can pick your network and type your password directly on the RP5.
+    * **wifi.txt:** Put the SD card back in your PC's card reader. Open the small visible drive (the one with the `holodor_abl` folder) and create a plain text file named `wifi.txt` containing:
       ```text
       ssid=YourNetworkName
       password=YourWifiPassword
@@ -91,7 +92,7 @@ This flashes the ROCKNIX bootloader for the RP5 (the SM8250 build; it refuses to
 Since you already have the custom boot menu installed, you can skip almost all of Part II.
 
 1. Complete Part I to write the image to your SD card.
-2. Copy your stock bootloader backup to the new Holodor card. Grab `abl_a.img` and `abl_b.img` from the `rocknix_abl/SM8250` folder on your old Armada or ROCKNIX card (or from your PC backup) and drop them into the `rocknix_abl` folder on the Holodor card.
+2. Copy your stock bootloader backup to the new Holodor card. Grab `abl_a.img` and `abl_b.img` from the `rocknix_abl/SM8250` folder on your old Armada or ROCKNIX card (or from your PC backup) and drop them into the `holodor_abl` folder on the Holodor card.
 3. Complete Part III. Make sure to set the boot source to **SD card** in the boot menu, otherwise your existing internal Armada or ROCKNIX install will boot instead.
 4. To install Holodor to internal storage in place of Armada or ROCKNIX, follow Part IV. The installer will detect your existing Linux partitions and offer a **Replace with Holodor** option that leaves Android alone.
 
@@ -105,7 +106,7 @@ Since you already have the custom boot menu installed, you can skip almost all o
 
 1. **Boot Android:** open the boot menu and set the boot mode to Android. Holodor stays untouched on the device.
 2. **Remove Holodor:** boot from the SD card, open the Holodor Installer in Desktop Mode, and choose **Remove Holodor**.
-3. **Restore the stock bootloader:** after step 2, boot Android, copy your `abl_a.img` and `abl_b.img` backups into `Internal storage/rocknix_abl`, and run `restore_backup_abl.sh` from **Run script as Root**.
+3. **Restore the stock bootloader:** after step 2, boot Android, copy your `abl_a.img` and `abl_b.img` backups into `Internal storage/holodor_abl`, and run `restore_backup_abl.sh` from **Run script as Root**.
 
 ---
 

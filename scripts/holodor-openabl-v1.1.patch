@@ -1,8 +1,709 @@
+diff --git a/Base/Text.c b/Base/Text.c
+index 1a56c26..70b36ca 100644
+--- a/Base/Text.c
++++ b/Base/Text.c
+@@ -111,9 +111,9 @@ TextEndsWith (
+ 
+ BOOLEAN
+ TextFind (
+-  IN OABL_TEXT    Text,
+-  IN CONST CHAR8 *Needle,
+-  OUT UINTN      *At
++  IN OABL_TEXT     Text,
++  IN CONST CHAR8  *Needle,
++  OUT UINTN       *At OPTIONAL
+ )
+ {
+   UINTN Length = AsciiStrLen (Needle);
+@@ -124,7 +124,9 @@ TextFind (
+     if (TextEq (
+           (OABL_TEXT){Text.Ptr + Index, Length}, (OABL_TEXT){Needle, Length}
+         )) {
+-      *At = Index;
++      if (At) {
++        *At = Index;
++      }
+       return TRUE;
+     }
+   }
+@@ -135,12 +137,14 @@ BOOLEAN
+ TextFindChar (
+   IN OABL_TEXT Text,
+   IN CHAR8     Char,
+-  OUT UINTN   *At
++  OUT UINTN   *At OPTIONAL
+ )
+ {
+   for (UINTN Index = 0; Index < Text.Len; Index++) {
+     if (Text.Ptr[Index] == Char) {
+-      *At = Index;
++      if (At) {
++        *At = Index;
++      }
+       return TRUE;
+     }
+   }
+@@ -151,12 +155,14 @@ BOOLEAN
+ TextFindLastChar (
+   IN OABL_TEXT Text,
+   IN CHAR8     Char,
+-  OUT UINTN   *At
++  OUT UINTN   *At OPTIONAL
+ )
+ {
+   for (UINTN Index = Text.Len; Index--;) {
+     if (Text.Ptr[Index] == Char) {
+-      *At = Index;
++      if (At) {
++        *At = Index;
++      }
+       return TRUE;
+     }
+   }
+diff --git a/Boot/Booter.c b/Boot/Booter.c
+index 103d50e..60a5310 100644
+--- a/Boot/Booter.c
++++ b/Boot/Booter.c
+@@ -396,11 +396,6 @@ Run (
+   }
+   SerialLog ("starting %s", What);
+   HostCheckpoint (Host, "starting an image");
+-#ifndef OABL_DEBUG
+-  if (gST->ConOut) {
+-    gST->ConOut->ClearScreen (gST->ConOut);
+-  }
+-#endif
+   Status = gBS->StartImage (Image, &ExitSize, &ExitData);
+   // The caller of StartImage frees the exit data.
+   if (ExitData) {
+diff --git a/Core/BootDecision.c b/Core/BootDecision.c
+index 88b56cd..c12d01d 100644
+--- a/Core/BootDecision.c
++++ b/Core/BootDecision.c
+@@ -126,10 +126,11 @@ BootSourceAllows (
+   return FALSE;
+ }
+ 
+-// Sorts internal drives first. The elements are indices into Context, the
+-// media array.
++// Sorts external SD drives before internal drives in AUTO mode so a bootable
++// SD card takes precedence over an existing internal install, while falling
++// back to internal storage when no bootable SD card is inserted.
+ STATIC BOOLEAN
+-InternalFirst (
++ExternalFirst (
+   IN CONST VOID *A,
+   IN CONST VOID *B,
+   IN VOID       *Context
+@@ -137,8 +138,8 @@ InternalFirst (
+ {
+   CONST BOOT_SOURCE_MEDIUM *Media = Context;
+ 
+-  return BootSourceMediumInternal (Media[*(CONST UINTN *)A]) &&
+-         !BootSourceMediumInternal (Media[*(CONST UINTN *)B]);
++  return !BootSourceMediumInternal (Media[*(CONST UINTN *)A]) &&
++         BootSourceMediumInternal (Media[*(CONST UINTN *)B]);
+ }
+ 
+ UINTN
+@@ -158,7 +159,7 @@ BootSourceSelect (
+     Order[Index] = Index;
+   }
+   if (Source == BOOT_SOURCE_AUTO && !AltVolumeBoot) {
+-    SortBy (Order, Count, sizeof (*Order), InternalFirst, (VOID *)Media);
++    SortBy (Order, Count, sizeof (*Order), ExternalFirst, (VOID *)Media);
+   }
+   for (UINTN Index = 0; Index < Count; Index++) {
+     if (BootSourceAllows (Source, AltVolumeBoot, Media[Order[Index]])) {
+diff --git a/Core/Carveouts.c b/Core/Carveouts.c
+index 535f85f..a615b5c 100644
+--- a/Core/Carveouts.c
++++ b/Core/Carveouts.c
+@@ -276,10 +276,11 @@ CarveoutsForChip (
+     CONST CHAR8           *Prefix;
+     CONST CARVEOUTS_TABLE *Table;
+   } ByName[] = {
+-    {"SM4450", &gCarveoutsSm4450}, {"SM6450", &gCarveoutsSm6450},
+-    {"SM8250", &gCarveoutsSm8250}, {"SM8550", &gCarveoutsSm8550},
+-    {"SM8650", &gCarveoutsSm8650}, {"SM8750", &gCarveoutsSm8750},
+-    {"SM6115", &gCarveoutsSm6115}, {"SDM845", &gCarveoutsSdm845},
++    {"SM4450", &gCarveoutsSm4450},  {"SM6450", &gCarveoutsSm6450},
++    {"SM8250", &gCarveoutsSm8250},  {"SM8550", &gCarveoutsSm8550},
++    {"QCS8550", &gCarveoutsSm8550}, {"SM8650", &gCarveoutsSm8650},
++    {"SM8750", &gCarveoutsSm8750},  {"CQ8725S", &gCarveoutsSm8750},
++    {"SM6115", &gCarveoutsSm6115},  {"SDM845", &gCarveoutsSdm845},
+     {"SDA845", &gCarveoutsSdm845},
+   };
+   OABL_TEXT Chip;
+@@ -291,11 +292,14 @@ CarveoutsForChip (
+     return &gCarveoutsSm6450;
+   case 356:
+     return &gCarveoutsSm8250;
++  case 519:
++  case 536:
+   case 601:
+   case 603:
+     return &gCarveoutsSm8550;
+   case 682:
+     return &gCarveoutsSm8650;
++  case 618:
+   case 639:
+   case 706:
+     return &gCarveoutsSm8750;
+diff --git a/Core/DeviceTree.c b/Core/DeviceTree.c
+index f319e5a..f20521d 100644
+--- a/Core/DeviceTree.c
++++ b/Core/DeviceTree.c
+@@ -667,3 +667,284 @@ DtReserveMemoryNamed (
+   *Added = TRUE;
+   return DT_OK;
+ }
++
++#define MAX_DT_DEPTH 32
++
++STATIC BOOLEAN
++HasPropStr (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Node,
++  IN CONST CHAR8 *PropName,
++  IN CONST CHAR8 *Target
++)
++{
++  OABL_BYTES Prop;
++  UINTN      TargetLen = AsciiStrLen (Target);
++  UINTN      At        = 0;
++
++  if (!Get (Fdt, Node, PropName, &Prop)) {
++    return FALSE;
++  }
++  while (At < Prop.Len) {
++    UINTN End = At;
++
++    while (End < Prop.Len && Prop.Ptr[End]) {
++      End++;
++    }
++    if (End - At == TargetLen &&
++        CompareMem (Prop.Ptr + At, Target, TargetLen) == 0) {
++      return TRUE;
++    }
++    At = End + 1;
++  }
++  return FALSE;
++}
++
++STATIC BOOLEAN
++NodeEnabled (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Node
++)
++{
++  OABL_BYTES Status;
++
++  if (!Get (Fdt, Node, "status", &Status)) {
++    return TRUE;
++  }
++  return HasPropStr (Fdt, Node, "status", "okay") ||
++         HasPropStr (Fdt, Node, "status", "ok");
++}
++
++STATIC BOOLEAN
++NodeByPhandle (
++  IN CONST UINT8 *Fdt,
++  IN UINT32       Phandle,
++  OUT UINTN      *Out
++)
++{
++  INT32 Node  = -1;
++  INT32 Depth = -1;
++
++  if (!Phandle || Phandle == 0xFFFFFFFFU) {
++    return FALSE;
++  }
++  for (;;) {
++    OABL_BYTES Prop;
++
++    Node = fdt_next_node (Fdt, Node, &Depth);
++    if (Node < 0 || Depth < 0) {
++      return FALSE;
++    }
++    if ((Get (Fdt, (UINTN)Node, "phandle", &Prop) ||
++         Get (Fdt, (UINTN)Node, "linux,phandle", &Prop)) &&
++        Prop.Len == 4 && ReadBe32 (Prop.Ptr) == Phandle) {
++      *Out = (UINTN)Node;
++      return TRUE;
++    }
++  }
++}
++
++STATIC UINT16
++GpioPinOf (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Node,
++  IN CONST CHAR8 *PropName
++)
++{
++  OABL_BYTES Prop;
++  UINT32     Pin;
++
++  if (!Get (Fdt, Node, PropName, &Prop) || Prop.Len < 8) {
++    return DT_NO_GPIO;
++  }
++  Pin = ReadBe32 (Prop.Ptr + 4);
++  return Pin < 512 ? (UINT16)Pin : DT_NO_GPIO;
++}
++
++STATIC UINT16
++SupplyGpioPinOf (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Node,
++  IN CONST CHAR8 *SupplyName
++)
++{
++  OABL_BYTES Prop;
++  UINTN      RegNode;
++  UINT16     Pin;
++
++  if (!Get (Fdt, Node, SupplyName, &Prop) || Prop.Len < 4 ||
++      !NodeByPhandle (Fdt, ReadBe32 (Prop.Ptr), &RegNode)) {
++    return DT_NO_GPIO;
++  }
++  Pin = GpioPinOf (Fdt, RegNode, "gpio");
++  if (Pin == DT_NO_GPIO) {
++    Pin = GpioPinOf (Fdt, RegNode, "gpios");
++  }
++  return Pin;
++}
++
++STATIC BOOLEAN
++ParseGpioName (
++  IN CONST UINT8 *Str,
++  IN UINTN        Len,
++  OUT UINT16     *Pin
++)
++{
++  UINT32 Value = 0;
++
++  if (Len < 5 || Len > 7 || CompareMem (Str, "gpio", 4) != 0) {
++    return FALSE;
++  }
++  for (UINTN Index = 4; Index < Len; Index++) {
++    if (Str[Index] < '0' || Str[Index] > '9') {
++      return FALSE;
++    }
++    Value = Value * 10 + (UINT32)(Str[Index] - '0');
++  }
++  if (Value >= 512) {
++    return FALSE;
++  }
++  *Pin = (UINT16)Value;
++  return TRUE;
++}
++
++STATIC VOID
++CollectPinsInNode (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Node,
++  IN OUT UINT16   Pins[2],
++  IN OUT UINTN   *Count
++)
++{
++  OABL_BYTES Prop;
++  UINTN      At = 0;
++
++  if (!Get (Fdt, Node, "pins", &Prop)) {
++    return;
++  }
++  while (At < Prop.Len && *Count < 2) {
++    UINTN  End = At;
++    UINT16 Pin;
++
++    while (End < Prop.Len && Prop.Ptr[End]) {
++      End++;
++    }
++    if (ParseGpioName (Prop.Ptr + At, End - At, &Pin)) {
++      Pins[(*Count)++] = Pin;
++    }
++    At = End + 1;
++  }
++}
++
++STATIC BOOLEAN
++UartPinsOf (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        UartNode,
++  OUT UINT16     *TxGpio,
++  OUT UINT16     *RxGpio
++)
++{
++  OABL_BYTES Prop;
++  UINT16     Pins[2] = {DT_NO_GPIO, DT_NO_GPIO};
++  UINTN      Count   = 0;
++
++  if (!Get (Fdt, UartNode, "pinctrl-0", &Prop)) {
++    return FALSE;
++  }
++  for (UINTN At = 0; At + 4 <= Prop.Len && Count < 2; At += 4) {
++    UINTN PinNode;
++
++    if (!NodeByPhandle (Fdt, ReadBe32 (Prop.Ptr + At), &PinNode)) {
++      continue;
++    }
++    CollectPinsInNode (Fdt, PinNode, Pins, &Count);
++    for (INT32 Child = fdt_first_subnode (Fdt, (INT32)PinNode);
++         Child >= 0 && Count < 2; Child = fdt_next_subnode (Fdt, Child)) {
++      CollectPinsInNode (Fdt, (UINTN)Child, Pins, &Count);
++    }
++  }
++  if (Count < 2) {
++    return FALSE;
++  }
++  *TxGpio = Pins[0];
++  *RxGpio = Pins[1];
++  return TRUE;
++}
++
++BOOLEAN
++DtGamepadConfig (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Size,
++  OUT DT_GAMEPAD *Out
++)
++{
++  UINTN Ancestors[MAX_DT_DEPTH] = {0};
++  INT32 Node                    = -1;
++  INT32 Depth                   = -1;
++
++  *Out = (DT_GAMEPAD){
++    .TxGpio   = DT_NO_GPIO,
++    .RxGpio   = DT_NO_GPIO,
++    .VddGpio  = DT_NO_GPIO,
++    .BootGpio = DT_NO_GPIO,
++    .EnGpio   = DT_NO_GPIO,
++    .RstGpio  = DT_NO_GPIO,
++  };
++  if (!Usable (Fdt, Size, NO_NODE)) {
++    return FALSE;
++  }
++  for (;;) {
++    BOOLEAN    IsRetroid8250 = FALSE;
++    UINTN      UartNode;
++    UINT32     AddressCells = 2;
++    OABL_BYTES Reg;
++    UINT64     UartBase;
++    UINT16     TxGpio;
++    UINT16     RxGpio;
++
++    Node = fdt_next_node (Fdt, Node, &Depth);
++    if (Node < 0 || Depth < 0) {
++      return FALSE;
++    }
++    if (Depth >= MAX_DT_DEPTH) {
++      continue;
++    }
++    Ancestors[Depth] = (UINTN)Node;
++    if (Depth < 1 || !NodeEnabled (Fdt, (UINTN)Node)) {
++      continue;
++    }
++    if (HasPropStr (
++          Fdt, (UINTN)Node, "compatible", "retroid,retroid-pocket-gamepad"
++        )) {
++      IsRetroid8250 = TRUE;
++    } else if (!HasPropStr (
++                 Fdt, (UINTN)Node, "compatible", "gamepad,rsinput"
++               )) {
++      continue;
++    }
++    UartNode = Ancestors[Depth - 1];
++    if (!NodeEnabled (Fdt, UartNode)) {
++      continue;
++    }
++    if (Depth >= 2) {
++      CellsOf (Fdt, Ancestors[Depth - 2], "#address-cells", &AddressCells);
++    }
++    if (AddressCells < 1 || AddressCells > 2 ||
++        !Get (Fdt, UartNode, "reg", &Reg) || Reg.Len < AddressCells * 4) {
++      continue;
++    }
++    UartBase = ReadCells (Reg.Ptr, AddressCells * 4);
++    if (!UartBase || !UartPinsOf (Fdt, UartNode, &TxGpio, &RxGpio)) {
++      continue;
++    }
++    Out->UartBase      = UartBase;
++    Out->TxGpio        = TxGpio;
++    Out->RxGpio        = RxGpio;
++    Out->VddGpio       = SupplyGpioPinOf (Fdt, (UINTN)Node, "vdd-supply");
++    Out->BootGpio      = GpioPinOf (Fdt, (UINTN)Node, "boot-gpios");
++    Out->EnGpio        = GpioPinOf (Fdt, (UINTN)Node, "enable-gpios");
++    Out->RstGpio       = GpioPinOf (Fdt, (UINTN)Node, "reset-gpios");
++    Out->IsRetroid8250 = IsRetroid8250;
++    return Out->EnGpio != DT_NO_GPIO;
++  }
++}
+diff --git a/Core/DeviceTree.h b/Core/DeviceTree.h
+index 6bc4555..ae5ae9c 100644
+--- a/Core/DeviceTree.h
++++ b/Core/DeviceTree.h
+@@ -150,4 +150,28 @@ DtReserveMemoryNamed (
+   OUT BOOLEAN    *Added
+ );
+ 
++#define DT_NO_GPIO 0xFFFFU
++
++typedef struct _DT_GAMEPAD {
++  UINT64  UartBase;
++  UINT16  TxGpio;
++  UINT16  RxGpio;
++  UINT16  VddGpio;
++  UINT16  BootGpio;
++  UINT16  EnGpio;
++  UINT16  RstGpio;
++  BOOLEAN IsRetroid8250;
++} DT_GAMEPAD;
++
++// Extracts the Moorechip UART handheld gamepad configuration ("gamepad,rsinput"
++// or "retroid,retroid-pocket-gamepad") from Fdt, including its parent GENI
++// serial engine base address, TLMM TX/RX pins, and MCU power/reset/enable
++// GPIOs. Returns FALSE if the devicetree has no matching enabled gamepad node.
++BOOLEAN
++DtGamepadConfig (
++  IN CONST UINT8 *Fdt,
++  IN UINTN        Size,
++  OUT DT_GAMEPAD *Out
++);
++
+ #endif
+diff --git a/Core/Settings.c b/Core/Settings.c
+index fa070ca..6978de7 100644
+--- a/Core/Settings.c
++++ b/Core/Settings.c
+@@ -23,6 +23,7 @@ SettingsDefault (OUT SETTINGS *Settings)
+     .BootSource    = BOOT_SOURCE_AUTO,
+     .Rotation      = ROTATION_AUTO,
+     .ModelRotation = ROTATION_NONE,
++    .CustomLogo    = TRUE,
+   };
+ }
+ 
+@@ -66,6 +67,29 @@ SettingsNextBootSource (
+   }
+ }
+ 
++VOID
++SettingsPrevBootSource (
++  IN OUT SETTINGS        *Settings,
++  IN CONST SETTINGS_CAPS *Caps
++)
++{
++  switch (Settings->BootSource) {
++  case BOOT_SOURCE_AUTO:
++    Settings->BootSource = Caps->UsbHost ? BOOT_SOURCE_USB : BOOT_SOURCE_SD;
++    break;
++  case BOOT_SOURCE_USB:
++    Settings->BootSource = BOOT_SOURCE_SD;
++    break;
++  case BOOT_SOURCE_SD:
++    Settings->BootSource =
++      Caps->CfwOnInternal ? BOOT_SOURCE_INTERNAL : BOOT_SOURCE_AUTO;
++    break;
++  case BOOT_SOURCE_INTERNAL:
++    Settings->BootSource = BOOT_SOURCE_AUTO;
++    break;
++  }
++}
++
+ BOOLEAN
+ SettingsBootSourceVisible (
+   IN CONST SETTINGS      *Settings,
+@@ -107,6 +131,28 @@ SettingsNextRotation (IN OUT SETTINGS *Settings)
+   }
+ }
+ 
++VOID
++SettingsPrevRotation (IN OUT SETTINGS *Settings)
++{
++  switch (Settings->Rotation) {
++  case ROTATION_AUTO:
++    Settings->Rotation = 270;
++    break;
++  case 270:
++    Settings->Rotation = 180;
++    break;
++  case 180:
++    Settings->Rotation = 90;
++    break;
++  case 90:
++    Settings->Rotation = 0;
++    break;
++  default:
++    Settings->Rotation = ROTATION_AUTO;
++    break;
++  }
++}
++
+ UINT16
+ SettingsEffectiveRotation (IN CONST SETTINGS *Settings)
+ {
+@@ -134,12 +180,35 @@ SettingsNextTimeout (IN OUT SETTINGS *Settings)
+   Settings->MenuTimeoutS = gSettingsTimeoutChoices[(Index + 1) % Count];
+ }
+ 
++VOID
++SettingsPrevTimeout (IN OUT SETTINGS *Settings)
++{
++  UINTN Count = sizeof (gSettingsTimeoutChoices);
++  UINTN Index = 0;
++
++  while (Index < Count &&
++         gSettingsTimeoutChoices[Index] != Settings->MenuTimeoutS) {
++    Index++;
++  }
++  if (Index == Count) {
++    Index = 0;
++  }
++  Settings->MenuTimeoutS = gSettingsTimeoutChoices[(Index + Count - 1) % Count];
++}
++
+ VOID
+ SettingsNextLanguage (IN OUT SETTINGS *Settings)
+ {
+   Settings->Language = (UINT8)((Settings->Language + 1) % SETTINGS_LANGUAGES);
+ }
+ 
++VOID
++SettingsPrevLanguage (IN OUT SETTINGS *Settings)
++{
++  Settings->Language =
++    (UINT8)((Settings->Language + SETTINGS_LANGUAGES - 1) % SETTINGS_LANGUAGES);
++}
++
+ CONST CHAR8 *
+ SettingsAltVolumeLabel (IN CONST SETTINGS *Settings)
+ {
+diff --git a/Core/Settings.h b/Core/Settings.h
+index af2c695..432ab35 100644
+--- a/Core/Settings.h
++++ b/Core/Settings.h
+@@ -69,7 +69,7 @@ typedef struct _SETTINGS {
+ } SETTINGS;
+ 
+ // Languages the menu offers (LANG_COUNT).
+-#define SETTINGS_LANGUAGES 2
++#define SETTINGS_LANGUAGES 4
+ 
+ // Menu timeout choices, in seconds.
+ extern CONST UINT8 gSettingsTimeoutChoices[4];
+@@ -121,6 +121,13 @@ SettingsNextBootSource (
+   IN CONST SETTINGS_CAPS *Caps
+ );
+ 
++// Cycles BootSource in reverse order, skipping what the platform lacks.
++VOID
++SettingsPrevBootSource (
++  IN OUT SETTINGS        *Settings,
++  IN CONST SETTINGS_CAPS *Caps
++);
++
+ // Hidden for Android, and when the SD card is the only real choice.
+ BOOLEAN
+ SettingsBootSourceVisible (
+@@ -135,6 +142,10 @@ SettingsModelVisible (IN CONST SETTINGS *Settings);
+ VOID
+ SettingsNextRotation (IN OUT SETTINGS *Settings);
+ 
++// Cycles Auto -> 270 -> 180 -> 90 -> 0 -> Auto.
++VOID
++SettingsPrevRotation (IN OUT SETTINGS *Settings);
++
+ // Returns the rotation to apply now, in degrees clockwise.
+ UINT16
+ SettingsEffectiveRotation (IN CONST SETTINGS *Settings);
+@@ -143,10 +154,18 @@ SettingsEffectiveRotation (IN CONST SETTINGS *Settings);
+ VOID
+ SettingsNextTimeout (IN OUT SETTINGS *Settings);
+ 
++// Moves to the previous timeout choice. An unlisted value counts as the first.
++VOID
++SettingsPrevTimeout (IN OUT SETTINGS *Settings);
++
+ // Moves to the next language.
+ VOID
+ SettingsNextLanguage (IN OUT SETTINGS *Settings);
+ 
++// Moves to the previous language.
++VOID
++SettingsPrevLanguage (IN OUT SETTINGS *Settings);
++
+ // Returns the menu label for what volume up does at boot.
+ CONST CHAR8 *
+ SettingsAltVolumeLabel (IN CONST SETTINGS *Settings);
+diff --git a/Core/SysInfoText.c b/Core/SysInfoText.c
+index 3c090b0..d19bf48 100644
+--- a/Core/SysInfoText.c
++++ b/Core/SysInfoText.c
+@@ -94,10 +94,15 @@ SysInfoSocName (IN UINT32 ChipId)
+     return "Snapdragon 662";
+   case 467:
+     return "Dragonwing QCS6125";
++  case 519:
++  case 536:
++    return "Snapdragon 8 Gen 2";
+   case 601:
+     return "Snapdragon G3x Gen 2";
+   case 603:
+     return "Dragonwing QCS8550";
++  case 618:
++    return "Snapdragon 8 Elite";
+   case 634:
+     return "Snapdragon G2 Gen 1";
+   case 639:
+diff --git a/Core/UsbHostRegs.c b/Core/UsbHostRegs.c
+index f1892c9..4ddfca9 100644
+--- a/Core/UsbHostRegs.c
++++ b/Core/UsbHostRegs.c
+@@ -19,8 +19,8 @@ UsbHostBoardOf (
+   OUT USB_HOST_BOARD *Out
+ )
+ {
+-  STATIC CONST CHAR8 *CONST Glink[] = {"SM4450", "SM6450", "SM8550", "SM8650",
+-                                       "SM8750"};
++  STATIC CONST CHAR8 *CONST Glink[] = {"SM4450", "SM6450", "SM8550", "QCS8550",
++                                       "SM8650", "SM8750", "CQ8725S"};
+   OABL_TEXT                 Trimmed;
+ 
+   switch (ChipId) {
+@@ -33,14 +33,17 @@ UsbHostBoardOf (
+     *Out = USB_HOST_BOARD_SM6115;
+     return TRUE;
+   // G1 Gen 2 (SM4450), G2 Gen 1 (SM6450), G2 Gen 2 (Cliffs XBL, with
+-  // PmicGlinkDxe and the ADSP, DWC3 at 0xa600000), QCS8550 and G3x Gen 2,
+-  // G3 Gen 3 (SM8650), 8 Elite and Q8750.
++  // PmicGlinkDxe and the ADSP, DWC3 at 0xa600000), SM8550/QCS8550 and G3x
++  // Gen 2, G3 Gen 3 (SM8650), 8 Elite (SM8750/CQ8725S) and Q8750.
+   case 654:
+   case 634:
+   case 700:
++  case 519:
++  case 536:
+   case 601:
+   case 603:
+   case 682:
++  case 618:
+   case 639:
+   case 706:
+     *Out = USB_HOST_BOARD_GLINK;
 diff --git a/Efi/BootImage.c b/Efi/BootImage.c
-index a4e9af5..633c4ba 100644
+index a4e9af5..be30659 100644
 --- a/Efi/BootImage.c
 +++ b/Efi/BootImage.c
-@@ -292,15 +292,20 @@ ModelDtb (
+@@ -20,6 +20,7 @@
+ #include "Core/EfiData.h"
+ #include "Core/KernelCmdLine.h"
+ #include "Efi/Abl.h"
++#include "Efi/Display.h"
+ #include "Efi/DisplayHandover.h"
+ #include "Efi/Files.h"
+ #include "Efi/Handover.h"
+@@ -292,15 +293,20 @@ ModelDtb (
          )) {
        continue;
      }
@@ -25,7 +726,23 @@ index a4e9af5..633c4ba 100644
    }
    if (!UefiPaddedDtb (Blob, BlobSize, DTB_PAD, Out)) {
      return "its devicetree doesn't parse";
-@@ -502,10 +507,6 @@ BootImageStart (
+@@ -474,6 +480,7 @@ LayOut (
+     UsbHostOsHandoff ();
+   }
+   HandoverHypUartOff ();
++  DisplayFreezeScanout ();
+   DisplayHandoverKeepSplash (SplashHasRegion (Dtb.Data, Dtb.Len));
+   Layout = (OPENABL_KERNEL){
+     .KernelAddr  = KernelAddr,
+@@ -484,6 +491,7 @@ LayOut (
+     .CmdLine     = (CONST CHAR8 *)Cmdline.Data,
+   };
+   Status = MenuHostStartKernel (Host, &Layout);
++  DisplayUnfreezeScanout ();
+   SAY (Log, "the ABL couldn't start the kernel (%s)", STATUS_STR (Status));
+   BufferFree (&Cmdline);
+   BufferFree (&Dtb);
+@@ -502,10 +510,6 @@ BootImageStart (
    CONST CHAR8 *Why;
    EFI_STATUS   Status;
  
@@ -36,7 +753,7 @@ index a4e9af5..633c4ba 100644
    Status = MenuHostAction (Host, OPENABL_MENU_ACTION_BOOT_IMAGE_VERIFY);
    if (Status != EFI_SUCCESS) {
      SAY (Log, "verified boot refused it (%s)", STATUS_STR (Status));
-@@ -515,9 +516,13 @@ BootImageStart (
+@@ -515,9 +519,13 @@ BootImageStart (
      return BOOT_IMAGE_NOT_STARTED_REFUSED;
    }
    // Once verified, the buffer is ours again.
@@ -51,7 +768,7 @@ index a4e9af5..633c4ba 100644
    return BOOT_IMAGE_NOT_STARTED_FAILED;
  }
  
-@@ -529,11 +534,13 @@ BootImageStartVerified (
+@@ -529,11 +537,13 @@ BootImageStartVerified (
    IN LOG_SINK                Log
  )
  {
@@ -68,11 +785,432 @@ index a4e9af5..633c4ba 100644
    return EFI_LOAD_ERROR;
  }
  
+diff --git a/Efi/Display.c b/Efi/Display.c
+index b0de1bb..2e41770 100644
+--- a/Efi/Display.c
++++ b/Efi/Display.c
+@@ -9,6 +9,7 @@
+ 
+ #include "Efi/Display.h"
+ 
++#include "Base/Memory.h"
+ #include "Efi/Handover.h"
+ 
+ // GET_PROTOCOL leaves the console driver bound to the GOP. We only call Blt
+@@ -112,6 +113,133 @@ DisplayOpenPanel (OUT DISPLAY *Out)
+   return EFI_SUCCESS;
+ }
+ 
++#if defined(__aarch64__)
++STATIC UINT32 *mSm8250ShadowFb = NULL;
++STATIC BOOLEAN mSm8250TearInit = FALSE;
++STATIC BOOLEAN mSm8250Frozen   = FALSE;
++
++STATIC inline UINT32
++DisplayNowUs (VOID)
++{
++  UINT64 Ticks;
++  __asm__ volatile ("isb\n\tmrs %0, cntvct_el0" : "=r"(Ticks));
++  return (UINT32)(Ticks * 10ULL / 192ULL);
++}
++
++STATIC VOID
++FlushCacheRange (
++  IN UINTN Start,
++  IN UINTN End
++)
++{
++  for (UINTN Addr = Start & ~(UINTN)63U; Addr < End; Addr += 64U) {
++    __asm__ volatile ("dc cvac, %0" : : "r"(Addr) : "memory");
++  }
++  __asm__ volatile ("dsb sy" : : : "memory");
++}
++#endif
++
++VOID
++DisplayFreezeScanout (VOID)
++{
++#if defined(__aarch64__)
++  UINT32 WaitStartUs;
++  UINT32 CurSrc;
++  UINT32 VsyncCfg;
++  UINT32 PpVsyncCfg;
++  UINTN  FbSize = 1080U * 1920U * 4U;
++
++  if (mSm8250Frozen) {
++    return;
++  }
++  // Match SM8250 Command-Mode DSI0 (DSI_0_CTRL ENABLE | CMD_MODE_EN = 0x5)
++  // scanning out from XBL's 0x9C000000 Display Reserved aperture.
++  if ((*(volatile CONST UINT32 *)(UINTN)0x0AE94004ULL & 0x5U) != 0x5U ||
++      (*(volatile CONST UINT32 *)(UINTN)0x0AE05014ULL & 0xFE000000U) !=
++        0x9C000000U) {
++    return;
++  }
++
++  // Wait for any pending page-flip flush to be consumed.
++  WaitStartUs = DisplayNowUs ();
++  while ((*(volatile CONST UINT32 *)(UINTN)0x0AE02018ULL & 0x1U) != 0U) {
++    if (DisplayNowUs () - WaitStartUs > 30000U) {
++      break;
++    }
++  }
++
++  // Ensure SSPP_VIG0_SRC0_ADDR points at the primary 0x9C000000 base inside
++  // XBL's 8 MiB Display Reserved carveout before Reclaim() promotes any DRAM.
++  CurSrc = *(volatile CONST UINT32 *)(UINTN)0x0AE05014ULL;
++  if (CurSrc != 0x9C000000U) {
++    if (mSm8250ShadowFb) {
++      gBS->CopyMem ((VOID *)(UINTN)0x9C000000ULL, mSm8250ShadowFb, FbSize);
++    } else {
++      gBS->CopyMem (
++        (VOID *)(UINTN)0x9C000000ULL, (VOID *)(UINTN)CurSrc, FbSize
++      );
++    }
++    FlushCacheRange (0x9C000000U, 0x9C000000U + FbSize);
++    *(volatile UINT32 *)(UINTN)0x0AE05014ULL = 0x9C000000U;
++    __asm__ volatile ("dsb sy" : : : "memory");
++    *(volatile UINT32 *)(UINTN)0x0AE02018ULL = 0x00000001U;
++    __asm__ volatile ("dsb sy" : : : "memory");
++    WaitStartUs = DisplayNowUs ();
++    while ((*(volatile CONST UINT32 *)(UINTN)0x0AE02018ULL & 0x1U) != 0U) {
++      if (DisplayNowUs () - WaitStartUs > 30000U) {
++        break;
++      }
++    }
++  }
++
++  // Give the panel one full 60 Hz refresh (25 ms) so the final splash frame is
++  // completely latched into the Command-Mode AMOLED's internal SRAM GRAM.
++  gBS->Stall (25000);
++
++  // Disconnect external TE and disable hardware Autorefresh on INTF_1 and PP_0
++  // so no new Command-Mode frame kickoffs start after this point.
++  VsyncCfg = *(volatile CONST UINT32 *)(UINTN)0x0AE6BA88ULL;
++  *(volatile UINT32 *)(UINTN)0x0AE6BA88ULL = VsyncCfg & ~0x00100000U;
++  *(volatile UINT32 *)(UINTN)0x0AE6BAB4ULL = 0U;
++  PpVsyncCfg = *(volatile CONST UINT32 *)(UINTN)0x0AE71004ULL;
++  *(volatile UINT32 *)(UINTN)0x0AE71004ULL = PpVsyncCfg & ~0x00100000U;
++  *(volatile UINT32 *)(UINTN)0x0AE71030ULL = 0U;
++  __asm__ volatile ("dsb sy" : : : "memory");
++
++  // Wait one full frame (25 ms) for any already-started DSC frame transfer to
++  // finish cleanly into panel SRAM GRAM before disabling TearCheck and SSPP.
++  gBS->Stall (25000);
++
++  *(volatile UINT32 *)(UINTN)0x0AE6BA84ULL = 0U;
++  *(volatile UINT32 *)(UINTN)0x0AE6B0A8ULL = 0U;
++  *(volatile UINT32 *)(UINTN)0x0AE71000ULL = 0U;
++
++  // Detach SSPP_VIG0 fetch/blend on CTL_0 without asserting CTL_START: the
++  // Command-Mode panel holds the splash from its own SRAM GRAM while DPU
++  // performs zero AXI/SMMU memory reads across ExitBootServices() and Linux's
++  // arm-smmu reset.
++  *(volatile UINT32 *)(UINTN)0x0AE02000ULL = 0x01000000U;
++  *(volatile UINT32 *)(UINTN)0x0AE020FCULL = 0U;
++  *(volatile UINT32 *)(UINTN)0x0AE0212CULL = 0U;
++  *(volatile UINT32 *)(UINTN)0x0AE02018ULL = 0x00020041U;
++  __asm__ volatile ("dsb sy" : : : "memory");
++
++  mSm8250Frozen = TRUE;
++#endif
++}
++
++VOID
++DisplayUnfreezeScanout (VOID)
++{
++#if defined(__aarch64__)
++  if (!mSm8250Frozen) {
++    return;
++  }
++  mSm8250Frozen   = FALSE;
++  mSm8250TearInit = FALSE;
++#endif
++}
++
+ VOID
+ DisplayBlit (
+   IN DISPLAY      *Display,
+@@ -126,9 +254,162 @@ DisplayBlit (
+   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info = Display->Gop->Mode->Info;
+ 
+   if ((UINT64)X + W > Info->HorizontalResolution ||
+-      (UINT64)Y + H > Info->VerticalResolution) {
++      (UINT64)Y + H > Info->VerticalResolution || W == 0 || H == 0) {
++    return;
++  }
++#if defined(__aarch64__)
++  if (!mSm8250Frozen && Info->HorizontalResolution == 1080 &&
++      Info->VerticalResolution == 1920 &&
++      (*(volatile CONST UINT32 *)(UINTN)0x0AE94004ULL & 0x1U) != 0U &&
++      (*(volatile CONST UINT32 *)(UINTN)0x0AE05014ULL & 0xFE000000U) ==
++        0x9C000000U) {
++    STATIC BOOLEAN mRingInit     = FALSE;
++    STATIC BOOLEAN mCanDoubleBuf = FALSE;
++    STATIC UINT64  mDirtyMask[2] = {0};
++    CONST UINT64   AllStripsMask = (1ULL << 60) - 1ULL;
++    UINT32         WaitStartUs;
++    UINTN          Pitch  = (UINTN)Info->PixelsPerScanLine * 4U;
++    UINTN          FbSize = (UINTN)Info->VerticalResolution * Pitch;
++    UINTN          ScanoutIdx;
++    UINTN          NextIdx;
++    UINT32         FirstStrip;
++    UINT32         LastStrip;
++    UINT64         BlitMask;
++    UINT64         CopyMask;
++    UINT64         CleanMask;
++    UINT64         DstBase;
++
++    if (!mSm8250ShadowFb) {
++      mSm8250ShadowFb = AllocatePool (FbSize);
++      if (mSm8250ShadowFb) {
++        ZeroMem (mSm8250ShadowFb, FbSize);
++      }
++    }
++
++    if (!mRingInit) {
++      UINT64 RegionBase = 0;
++      UINT64 RegionLen  = 0;
++
++      mRingInit = TRUE;
++      if (HandoverDisplayRegion (&RegionBase, &RegionLen) &&
++          RegionBase <= 0x9C000000ULL &&
++          RegionBase + RegionLen >= 0x9D000000ULL) {
++        mCanDoubleBuf = TRUE;
++      }
++      mDirtyMask[0] = AllStripsMask;
++      mDirtyMask[1] = AllStripsMask;
++    }
++
++    // One-time hardware TearCheck fix for the <DSITEUsingDedicatedTEPin>True
++    // tag omitted in Retroid's Panel_vtdr6130_visionox_cog_1080p_cmd.xml:
++    //   0x0AE6BA88 (SYNC_CONFIG_VSYNC) |= BIT(20) (hw_vsync_mode = 1)
++    // With DisplayDxe's VSYNC_INIT_VAL = 0 and START_POS = 21 (0x15), each
++    // physical 60 Hz TE rising edge on GPIO 66 resets rd_ptr_line_count to 0
++    // (instead of counting to 0xFFFF = 566 ms) and kicks off the DSI frame
++    // transfer 21 lines (0.18 ms) into the panel's 8.50 ms VBLANK.
++    if (!mSm8250TearInit) {
++      UINT32 VsyncCfg = *(volatile CONST UINT32 *)(UINTN)0x0AE6BA88ULL;
++      mSm8250TearInit = TRUE;
++      *(volatile UINT32 *)(UINTN)0x0AE6BA88ULL = VsyncCfg | 0x00100000U;
++      *(volatile UINT32 *)(UINTN)0x0AE6BA84ULL = 1U;
++      *(volatile UINT32 *)(UINTN)0x0AE6B0A8ULL = 1U;
++      __asm__ volatile ("dsb sy" : : : "memory");
++    }
++
++    // Wait if a previous page flip is still pending in CTL_0_FLUSH
++    WaitStartUs = DisplayNowUs ();
++    while ((*(volatile CONST UINT32 *)(UINTN)0x0AE02018ULL & 0x1U) != 0U) {
++      if (DisplayNowUs () - WaitStartUs > 25000U) {
++        break;
++      }
++    }
++
++    ScanoutIdx =
++      (mCanDoubleBuf &&
++       (*(volatile CONST UINT32 *)(UINTN)0x0AE05014ULL) >= 0x9C800000U)
++        ? 1U
++        : 0U;
++    NextIdx    = mCanDoubleBuf ? (ScanoutIdx ^ 1U) : 0U;
++    FirstStrip = Y / 32U;
++    LastStrip  = (Y + H - 1U) / 32U;
++    BlitMask   = ((2ULL << LastStrip) - 1ULL) & ~((1ULL << FirstStrip) - 1ULL);
++    CopyMask   = mCanDoubleBuf ? mDirtyMask[NextIdx] : 0ULL;
++    if (X == 0 && Y == 0 && W == Info->HorizontalResolution &&
++        H == Info->VerticalResolution) {
++      CopyMask = 0ULL;
++    }
++    CleanMask = CopyMask | BlitMask;
++    DstBase   = 0x9C000000ULL + (UINT64)NextIdx * 0x00800000ULL;
++
++    if (mSm8250ShadowFb) {
++      UINT8 *ShadowBytes = (UINT8 *)mSm8250ShadowFb;
++      if (X == 0 && W == Info->HorizontalResolution &&
++          Stride == Info->PixelsPerScanLine) {
++        gBS->CopyMem (
++          ShadowBytes + (UINTN)Y * Pitch, (VOID *)Pixels, (UINTN)H * Pitch
++        );
++      } else {
++        for (UINT32 Row = 0; Row < H; Row++) {
++          gBS->CopyMem (
++            ShadowBytes + (UINTN)(Y + Row) * Pitch + (UINTN)X * 4U,
++            (VOID *)(Pixels + (UINTN)Row * Stride), (UINTN)W * 4U
++          );
++        }
++      }
++
++      for (UINT32 Strip = 0; Strip < 60U; Strip++) {
++        if ((CleanMask & (1ULL << Strip)) != 0) {
++          UINTN  Offset   = (UINTN)Strip * 32U * Pitch;
++          UINT32 StripEnd = Strip + 1U;
++          while (StripEnd < 60U && (CleanMask & (1ULL << StripEnd)) != 0) {
++            StripEnd++;
++          }
++          gBS->CopyMem (
++            (VOID *)(UINTN)(DstBase + Offset), ShadowBytes + Offset,
++            (UINTN)(StripEnd - Strip) * 32U * Pitch
++          );
++          Strip = StripEnd - 1U;
++        }
++      }
++    }
++
++    for (UINT32 Strip = 0; Strip < 60U; Strip++) {
++      if ((CleanMask & (1ULL << Strip)) != 0) {
++        UINTN  Start    = (UINTN)DstBase + (UINTN)Strip * 32U * Pitch;
++        UINT32 StripEnd = Strip + 1U;
++        while (StripEnd < 60U && (CleanMask & (1ULL << StripEnd)) != 0) {
++          StripEnd++;
++        }
++        UINTN End = (UINTN)DstBase + (UINTN)StripEnd * 32U * Pitch;
++        FlushCacheRange (Start, End);
++        Strip = StripEnd - 1U;
++      }
++    }
++
++    if (mCanDoubleBuf) {
++      mDirtyMask[ScanoutIdx] |= BlitMask;
++      mDirtyMask[NextIdx]     = 0ULL;
++    } else {
++      mDirtyMask[0] = 0ULL;
++    }
++
++    // Commit SSPP_VIG0_SRC0_ADDR and arm CTL_0_FLUSH (BIT(0) VIG0) for the
++    // next TE-gated hardware autorefresh kickoff.
++    *(volatile UINT32 *)(UINTN)0x0AE05014ULL = (UINT32)DstBase;
++    __asm__ volatile ("dsb sy" : : : "memory");
++    *(volatile UINT32 *)(UINTN)0x0AE02018ULL = 0x00000001U;
++    __asm__ volatile ("dsb sy" : : : "memory");
++
++    // Wait up to 25 ms for CTL_0_FLUSH to be consumed by the TE-gated kickoff.
++    WaitStartUs = DisplayNowUs ();
++    while ((*(volatile CONST UINT32 *)(UINTN)0x0AE02018ULL & 0x1U) != 0U) {
++      if (DisplayNowUs () - WaitStartUs > 25000U) {
++        break;
++      }
++    }
+     return;
+   }
++#endif
+   // A BltPixel is {blue, green, red, reserved}, which is a little-endian
+   // 0x00RRGGBB.
+   Display->Gop->Blt (
+diff --git a/Efi/Display.h b/Efi/Display.h
+index 3be21b3..bd70b8d 100644
+--- a/Efi/Display.h
++++ b/Efi/Display.h
+@@ -57,4 +57,15 @@ DisplayBlit (
+   IN UINT32        H
+ );
+ 
++// Latches the final splash frame in Display Reserved / panel SRAM GRAM and
++// stops DPU hardware TearCheck/Autorefresh DMA before OS handover so SMMU
++// initialization cannot fault mid-frame.
++VOID
++DisplayFreezeScanout (VOID);
++
++// Re-allows DisplayBlit to arm TearCheck if starting an OS image failed and
++// returned to the OpenABL menu.
++VOID
++DisplayUnfreezeScanout (VOID);
++
+ #endif
+diff --git a/Efi/DisplayHandover.c b/Efi/DisplayHandover.c
+index ca1a77f..6793e9b 100644
+--- a/Efi/DisplayHandover.c
++++ b/Efi/DisplayHandover.c
+@@ -434,12 +434,18 @@ DisplayHandoverBeforeExit (
+ #endif
+ }
+ 
++#ifdef OABL_DISPLAY_OFF
+ STATIC BOOLEAN mKeepSplash;
++#endif
+ 
+ VOID
+ DisplayHandoverKeepSplash (IN BOOLEAN Keep)
+ {
++#ifdef OABL_DISPLAY_OFF
+   mKeepSplash = Keep;
++#else
++  (VOID)Keep;
++#endif
+ }
+ 
+ #ifdef OABL_DISPLAY_OFF
+diff --git a/Efi/Handover.c b/Efi/Handover.c
+index 49fe9e8..73e85f5 100644
+--- a/Efi/Handover.c
++++ b/Efi/Handover.c
+@@ -22,6 +22,7 @@
+ #include "Base/Memory.h"
+ #include "Core/Carveouts.h"
+ #include "Core/EfiData.h"
++#include "Efi/Display.h"
+ #include "Efi/Dxe.h"
+ #include "Efi/Models.h"
+ #include "Efi/Qcom.h"
+@@ -651,14 +652,16 @@ HandoverPrepare (
+   IN LOG_SINK                Log
+ )
+ {
++  // Freeze Command-Mode DPU scanout into panel SRAM GRAM before Reclaim()
++  // promotes any DRAM adjacent to Display Reserved or Linux resets arm-smmu.
++  DisplayFreezeScanout ();
+   // First, so nothing allocated for the OS below lands in a carveout.
+   ReserveCarveouts (Log);
+   FirmwareTables (Prepare->Version, Log);
+   if (Prepare->Vm) {
+     HandoverHypUartOff ();
+   }
+-  if (Prepare->Fs && !Prepare->OwnDevicetree && Prepare->Model &&
+-      *Prepare->Model) {
++  if (Prepare->Fs && !Prepare->OwnDevicetree) {
+     OABL_BUFFER Dtb = {0};
+ 
+     if (ModelsDevicetreeFor (Prepare->Fs, Prepare->Model, &Dtb)) {
+@@ -668,10 +671,11 @@ HandoverPrepare (
+         HandoverInstallDevicetree (Dtb.Data, Dtb.Len, Log, &Size, &At);
+ 
+       LogPrint (
+-        Log, "handover: devicetree for \"%s\" (%llu bytes): %s", Prepare->Model,
++        Log, "handover: devicetree for \"%s\" (%llu bytes): %s",
++        (Prepare->Model && *Prepare->Model) ? Prepare->Model : "single-dtb",
+         (UINT64)Dtb.Len, Error ? Error : "ok"
+       );
+-    } else {
++    } else if (Prepare->Model && *Prepare->Model) {
+       LogPrint (
+         Log, "handover: no devicetree for \"%s\" on the drive", Prepare->Model
+       );
+@@ -694,6 +698,7 @@ HandoverBootReturned (IN LOG_SINK Log)
+   UINT64               Len  = mStagingLen;
+   EFI_STATUS           Status;
+ 
++  DisplayUnfreezeScanout ();
+   mStagingBase = mStagingLen = 0;
+   if (Len == 0) {
+     return;
+@@ -913,12 +918,12 @@ STATIC CONST struct {
+   // SM8550 and below.
+   {"ABOOT FV", EfiBootServicesCode, FALSE},
+   {"MPSS EFS", EfiBootServicesData, FALSE},
+-  {"Log Buffer", EfiBootServicesData, TRUE},
+   // Not "Display Reserved": it holds the splash, and freeing it gains little.
++  // Not "Log Buffer": keeping the 32 KiB UEFI serial log reserved lets Linux
++  // inspect XBL/OpenABL logs via /dev/mem.
+   {"XBL Ramdump", EfiBootServicesData, TRUE},
+   // SM8650 and up (UEFI_FD and FV_Region aren't freed without device
+   // testing).
+-  {"Log_Buffer", EfiBootServicesData, TRUE},
+   {"XBL_Ramdump", EfiBootServicesData, TRUE},
+ };
+ 
 diff --git a/Efi/Input.c b/Efi/Input.c
-index 8f671c7..fc8a124 100644
+index 8f671c7..75c8c0b 100644
 --- a/Efi/Input.c
 +++ b/Efi/Input.c
-@@ -4,12 +4,794 @@
+@@ -4,12 +4,1028 @@
   */
  
  /**
@@ -133,30 +1271,84 @@ index 8f671c7..fc8a124 100644
 +  );
 +} PMIC_GPIO_PROTOCOL;
 +
-+// EFI_TLMM_PROTOCOL_GUID: used to configure TLMM UART pins and MCU enable/reset
-+// GPIOs for handheld UART gamepads.
-+STATIC EFI_GUID mTlmmGuid = {
-+  0x1ef8402d,
-+  0x03b4,
-+  0x409f,
-+  {0xba, 0x62, 0x11, 0x52, 0x93, 0x23, 0x56, 0x1f}};
++// EFI_TLMM_PROTOCOL_GUID (DALTLMM.dll 0xa068): used to configure TLMM UART pins
++// and MCU enable/reset GPIOs for handheld UART gamepads.
++STATIC EFI_GUID mTlmmGuid = {0xad9aec18,
++                             0x7bf0,
++                             0x4809,
++                             {0x9e, 0x96, 0x30, 0x12, 0x30, 0x9f, 0x3d, 0xf7}};
 +
 +typedef struct _TLMM_PROTOCOL {
-+  EFI_STATUS (EFIAPI *ConfigGpio) (IN UINT32 Config, IN UINT32 Enable);
++  UINT64 Revision;
++  EFI_STATUS (EFIAPI *ConfigGpio) (
++    IN UINT32 Config,
++    IN UINT32 Enable
++  );
 +  VOID *ConfigGpioGroup;
-+  EFI_STATUS (EFIAPI *GpioIn) (IN UINT32 Config, OUT UINT32 *Value);
-+  EFI_STATUS (EFIAPI *GpioOut) (IN UINT32 Config, IN UINT32 Value);
++  EFI_STATUS (EFIAPI *GpioIn) (
++    IN UINT32   Config,
++    OUT UINT32 *Value
++  );
++  EFI_STATUS (EFIAPI *GpioOut) (
++    IN UINT32 Config,
++    IN UINT32 Value
++  );
 +} TLMM_PROTOCOL;
 +
-+#define TLMM_GPIO_ENABLE   1U
-+#define TLMM_GPIO_INPUT    0U
-+#define TLMM_GPIO_OUTPUT   1U
-+#define TLMM_GPIO_NO_PULL  0U
-+#define TLMM_GPIO_PULL_UP  3U
-+#define TLMM_GPIO_2MA      0U
-+#define TLMM_GPIO_LOW      0U
-+#define TLMM_GPIO_HIGH     1U
-+#define PAD_NONE_GPIO      0xFFFFU
++// EFI_CLOCK_PROTOCOL_GUID (ClockDxe.dll 0x1e068): used to enable the QUPv3
++// wrapper and serial engine clocks, vote for VDD_CX and GPLL0_OUT_EVEN, and
++// verify CBCR.CLK_OFF == 0 before accessing any QUPv3 MMIO register.
++STATIC EFI_GUID mClockGuid = {0x241afae6,
++                              0x885f,
++                              0x4f6c,
++                              {0xa7, 0xea, 0xc2, 0x8e, 0xab, 0x79, 0xc3, 0xe5}};
++
++#define CLOCK_FREQUENCY_HZ_CLOSEST 2U
++
++typedef struct _CLOCK_PROTOCOL CLOCK_PROTOCOL;
++struct _CLOCK_PROTOCOL {
++  UINT64 Version;
++  EFI_STATUS (EFIAPI *GetClockID) (
++    IN CLOCK_PROTOCOL *This,
++    IN CONST CHAR8    *ClockName,
++    OUT UINTN         *ClockId
++  );
++  EFI_STATUS (EFIAPI *EnableClock) (
++    IN CLOCK_PROTOCOL *This,
++    IN UINTN           ClockId
++  );
++  EFI_STATUS (EFIAPI *DisableClock) (
++    IN CLOCK_PROTOCOL *This,
++    IN UINTN           ClockId
++  );
++  EFI_STATUS (EFIAPI *IsClockEnabled) (
++    IN CLOCK_PROTOCOL *This,
++    IN UINTN           ClockId,
++    OUT BOOLEAN       *IsEnabled
++  );
++  EFI_STATUS (EFIAPI *IsClockOn) (
++    IN CLOCK_PROTOCOL *This,
++    IN UINTN           ClockId,
++    OUT BOOLEAN       *IsOn
++  );
++  EFI_STATUS (EFIAPI *SetClockFreqHz) (
++    IN CLOCK_PROTOCOL *This,
++    IN UINTN           ClockId,
++    IN UINT32          FreqHz,
++    IN UINT32          Match,
++    OUT UINT32        *ResultFreqHz
++  );
++};
++
++#define TLMM_GPIO_ENABLE  1U
++#define TLMM_GPIO_INPUT   0U
++#define TLMM_GPIO_OUTPUT  1U
++#define TLMM_GPIO_NO_PULL 0U
++#define TLMM_GPIO_PULL_UP 3U
++#define TLMM_GPIO_2MA     0U
++#define TLMM_GPIO_16MA    7U
++#define TLMM_GPIO_LOW     0U
++#define TLMM_GPIO_HIGH    1U
 +
 +STATIC UINT32
 +TlmmCfg (
@@ -176,6 +1368,7 @@ index 8f671c7..fc8a124 100644
 +STATIC PMIC_PWRON_PROTOCOL *mPwron;
 +STATIC PMIC_GPIO_PROTOCOL  *mPmicGpio;
 +STATIC TLMM_PROTOCOL       *mTlmm;
++STATIC CLOCK_PROTOCOL      *mClock;
 +STATIC UINT32               mVolUpPmic;
 +STATIC BOOLEAN              mHasVolUpGpio;
 +
@@ -205,6 +1398,7 @@ index 8f671c7..fc8a124 100644
 +  mPwron    = OpenFirst (&mPmicPwronGuid);
 +  mPmicGpio = OpenFirst (&mPmicGpioGuid);
 +  mTlmm     = OpenFirst (&mTlmmGuid);
++  mClock    = OpenFirst (&mClockGuid);
 +  Count     = QcomPmics (Pmics);
 +  if (Count > 0 && Pmics[0].PmicModel == EFI_PMIC_IS_PM8150) {
 +    mVolUpPmic    = 0;
@@ -257,22 +1451,15 @@ index 8f671c7..fc8a124 100644
 +  return Held[1];
 +}
 +
-+// Handheld UART Gamepad (SM8250 Retroid / SM8550 & SM8750 Moorechip rsinput)
++// Moorechip QUPv3 GENI UART handheld gamepad (configured from devicetree)
 +
-+typedef struct _PAD_BOARD {
-+  UINT64  UartBase;
-+  UINT64  VoteReg;
-+  UINT32  VoteBits;
-+  UINT64  RcgBase;
-+  UINT16  TxGpio;
-+  UINT16  RxGpio;
-+  UINT8   UartFunc;
-+  UINT16  VddGpio;
-+  UINT16  BootGpio;
-+  UINT16  EnGpio;
-+  UINT16  RstGpio;
-+  BOOLEAN IsRetroid8250;
-+} PAD_BOARD;
++typedef struct _PAD_CLOCK {
++  CONST CHAR8 *SeClockName;
++  UINT64       VoteReg;
++  UINT32       VoteBits;
++  UINT64       RcgBase;
++  UINT8        UartFunc;
++} PAD_CLOCK;
 +
 +STATIC inline UINT32
 +RegRead32 (IN UINT64 Addr)
@@ -297,7 +1484,7 @@ index 8f671c7..fc8a124 100644
 +{
 +  UINT32 Cfg;
 +
-+  if (!mTlmm || Gpio == PAD_NONE_GPIO) {
++  if (!mTlmm || Gpio == DT_NO_GPIO) {
 +    return;
 +  }
 +  Cfg = TlmmCfg (Gpio, 0, TLMM_GPIO_OUTPUT, TLMM_GPIO_NO_PULL, TLMM_GPIO_2MA);
@@ -305,8 +1492,14 @@ index 8f671c7..fc8a124 100644
 +  (VOID)mTlmm->GpioOut (Cfg, Value);
 +}
 +
++// Validates that the devicetree's UART base and TX/RX pins match a known QUPv3
++// serial engine on the running SoC before touching any GCC clock or TLMM
++// register.
 +STATIC BOOLEAN
-+GamepadBoardOf (OUT PAD_BOARD *Out)
++GamepadClockOf (
++  IN CONST DT_GAMEPAD *Pad,
++  OUT PAD_CLOCK       *Out
++)
 +{
 +  QCOM_CHIP Chip;
 +  UINT32    Id;
@@ -318,16 +1511,91 @@ index 8f671c7..fc8a124 100644
 +  Id   = EFI_ERROR (Chip.Id.Status) ? 0 : Chip.Id.Value;
 +  Name = TextTrim (TextOf (Chip.Name));
 +
-+  // SM8250: Retroid Pocket 5 / Flip 2 / Mini (uart16 @ 0x00888000, QUP2 SE2)
++  // SM8250 QUPv3_2 SE2 (uart16 @ 0x00888000, gpio50/51 func 1).
++  if ((Id == 356 || TextStartsWith (Name, "SM8250")) &&
++      Pad->UartBase == 0x00888000ULL && Pad->TxGpio == 50 &&
++      Pad->RxGpio == 51) {
++    *Out = (PAD_CLOCK){
++      .SeClockName = "gcc_qupv3_wrap2_s2_clk",
++      .VoteReg     = 0x00152010ULL,
++      .VoteBits    = (1U << 6) | (1U << 0) | (1U << 1) | (1U << 2) | (1U << 3),
++      .RcgBase     = 0x0011E270ULL,
++      .UartFunc    = 1,
++    };
++    return TRUE;
++  }
++
++  // SM8550 / QCS8550 QUPv3_2 SE7 (uart15 @ 0x0089C000, gpio74/75 func 2).
++  if ((Id == 601 || Id == 603 || Id == 519 || Id == 536 ||
++      TextStartsWith (Name, "SM8550") || TextStartsWith (Name, "QCS8550")) &&
++      Pad->UartBase == 0x0089C000ULL && Pad->TxGpio == 74 &&
++      Pad->RxGpio == 75) {
++    *Out = (PAD_CLOCK){
++      .SeClockName = "gcc_qupv3_wrap2_s7_clk",
++      .VoteReg     = 0x0017D010ULL,
++      .VoteBits    = (1U << 11) | (1U << 0) | (1U << 1) | (1U << 2) | (1U << 3),
++      .RcgBase     = 0x0011E8A0ULL,
++      .UartFunc    = 2,
++    };
++    return TRUE;
++  }
++
++  // SM8750 / CQ8725S QUPv3_2 SE7 (uart15 @ 0x0089C000, gpio30/31 func 1).
++  if ((Id == 706 || Id == 639 || Id == 618 ||
++       TextStartsWith (Name, "CQ8725S") || TextStartsWith (Name, "SM8750")) &&
++      Pad->UartBase == 0x0089C000ULL && Pad->TxGpio == 30 &&
++      Pad->RxGpio == 31) {
++    *Out = (PAD_CLOCK){
++      .SeClockName = "gcc_qupv3_wrap2_s7_clk",
++      .VoteReg     = 0x0017D00CULL,
++      .VoteBits = (1U << 16) | (1U << 9) | (1U << 10) | (1U << 11) | (1U << 12),
++      .RcgBase  = 0x0011E908ULL,
++      .UartFunc = 1,
++    };
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
++// Built-in fallback UART gamepad configurations for SoCs where all supported
++// handhelds share a single MCU UART wiring, so the D-Pad works even before a
++// boot medium is scanned or when no SD card is inserted.
++STATIC BOOLEAN
++DefaultGamepadForChip (OUT DT_GAMEPAD *Out)
++{
++  QCOM_CHIP Chip;
++  UINT32    Id;
++  OABL_TEXT Name;
++
++  if (!QcomChip (&Chip)) {
++    return FALSE;
++  }
++  Id   = EFI_ERROR (Chip.Id.Status) ? 0 : Chip.Id.Value;
++  Name = TextTrim (TextOf (Chip.Name));
++
++  // AYN Odin 3 (CQ8725S / SM8750): QUPv3_2 SE7 uart15 @ 0x0089C000.
++  if (Id == 706 || Id == 639 || Id == 618 ||
++      TextStartsWith (Name, "CQ8725S") || TextStartsWith (Name, "SM8750")) {
++    *Out = (DT_GAMEPAD){
++      .UartBase      = 0x0089C000ULL,
++      .TxGpio        = 30,
++      .RxGpio        = 31,
++      .VddGpio       = 83,
++      .BootGpio      = DT_NO_GPIO,
++      .EnGpio        = 85,
++      .RstGpio       = DT_NO_GPIO,
++      .IsRetroid8250 = FALSE,
++    };
++    return TRUE;
++  }
++
++  // Retroid Pocket 5 / Flip 2 / Mini (SM8250): QUPv3_2 SE2 uart16 @ 0x00888000.
 +  if (Id == 356 || TextStartsWith (Name, "SM8250")) {
-+    *Out = (PAD_BOARD){
++    *Out = (DT_GAMEPAD){
 +      .UartBase      = 0x00888000ULL,
-+      .VoteReg       = 0x00152010ULL,
-+      .VoteBits      = 0x0000004FU,
-+      .RcgBase       = 0x0011E270ULL,
 +      .TxGpio        = 50,
 +      .RxGpio        = 51,
-+      .UartFunc      = 1,
 +      .VddGpio       = 3,
 +      .BootGpio      = 110,
 +      .EnGpio        = 111,
@@ -337,55 +1605,22 @@ index 8f671c7..fc8a124 100644
 +    return TRUE;
 +  }
 +
-+  // SM8550 / QCS8550 / SG3x Gen 2: RP6 / RP Nova / Odin 2 family
-+  // (uart15 @ 0x0089C000, QUP2 SE7)
-+  if (Id == 601 || Id == 603 || Id == 519 || Id == 536 ||
-+      TextStartsWith (Name, "SM8550") || TextStartsWith (Name, "QCS8550")) {
-+    *Out = (PAD_BOARD){
-+      .UartBase      = 0x0089C000ULL,
-+      .VoteReg       = 0x00152010ULL,
-+      .VoteBits      = 0x0002000FU,
-+      .RcgBase       = 0x0011E898ULL,
-+      .TxGpio        = 74,
-+      .RxGpio        = 75,
-+      .UartFunc      = 2,
-+      .VddGpio       = 99,
-+      .BootGpio      = PAD_NONE_GPIO,
-+      .EnGpio        = 12,
-+      .RstGpio       = PAD_NONE_GPIO,
-+      .IsRetroid8250 = FALSE,
-+    };
-+    return TRUE;
-+  }
-+
-+  // SM8750 / CQ8725S: Odin 3 family (uart15 @ 0x0089C000, QUP2 SE7)
-+  if (Id == 639 || Id == 706 || Id == 618 ||
-+      TextStartsWith (Name, "SM8750") || TextStartsWith (Name, "CQ8725S")) {
-+    *Out = (PAD_BOARD){
-+      .UartBase      = 0x0089C000ULL,
-+      .VoteReg       = 0x00152010ULL,
-+      .VoteBits      = 0x0002000FU,
-+      .RcgBase       = 0x0011E8B8ULL,
-+      .TxGpio        = 30,
-+      .RxGpio        = 31,
-+      .UartFunc      = 1,
-+      .VddGpio       = 83,
-+      .BootGpio      = PAD_NONE_GPIO,
-+      .EnGpio        = 85,
-+      .RstGpio       = PAD_NONE_GPIO,
-+      .IsRetroid8250 = FALSE,
-+    };
-+    return TRUE;
-+  }
-+
 +  return FALSE;
++}
++
++STATIC VOID
++GeniUartDrainRxFifoWords (IN UINT64 UartBase)
++{
++  UINT32 FifoWords = RegRead32 (UartBase + 0x804) & 0x1FFFFFFU;
++
++  while (FifoWords--) {
++    (VOID)RegRead32 (UartBase + 0x780);
++  }
 +}
 +
 +STATIC VOID
 +GeniUartStop (IN UINT64 UartBase)
 +{
-+  UINT32 FifoWords;
-+
 +  if (!UartBase) {
 +    return;
 +  }
@@ -393,54 +1628,114 @@ index 8f671c7..fc8a124 100644
 +  RegWrite32 (UartBase + 0x644, 0);
 +  if (RegRead32 (UartBase + 0x040) & 0x1000U) {
 +    RegWrite32 (UartBase + 0x634, 0x4U);
-+    gBS->Stall (200);
++    for (UINTN Spin = 0; Spin < 1000; Spin++) {
++      UINT32 SStatus = RegRead32 (UartBase + 0x640);
++      if (SStatus & 0x08000000U) {
++        RegWrite32 (UartBase + 0x648, 0x08000000U);
++        GeniUartDrainRxFifoWords (UartBase);
++      }
++      if (SStatus & 0x10U) {
++        RegWrite32 (UartBase + 0x648, SStatus);
++        break;
++      }
++      gBS->Stall (10);
++    }
 +    if (RegRead32 (UartBase + 0x040) & 0x1000U) {
 +      RegWrite32 (UartBase + 0x634, 0x2U);
-+      gBS->Stall (200);
++      for (UINTN Spin = 0; Spin < 1000; Spin++) {
++        UINT32 SStatus = RegRead32 (UartBase + 0x640);
++        if (SStatus & 0x20U) {
++          RegWrite32 (UartBase + 0x648, SStatus);
++          break;
++        }
++        gBS->Stall (10);
++      }
 +    }
 +  }
 +  if (RegRead32 (UartBase + 0x040) & 0x1U) {
 +    RegWrite32 (UartBase + 0x604, 0x4U);
-+    gBS->Stall (200);
++    for (UINTN Spin = 0; Spin < 1000; Spin++) {
++      UINT32 MStatus = RegRead32 (UartBase + 0x610);
++      if (MStatus & 0x10U) {
++        RegWrite32 (UartBase + 0x618, MStatus);
++        break;
++      }
++      gBS->Stall (10);
++    }
 +    if (RegRead32 (UartBase + 0x040) & 0x1U) {
 +      RegWrite32 (UartBase + 0x604, 0x2U);
-+      gBS->Stall (200);
++      for (UINTN Spin = 0; Spin < 1000; Spin++) {
++        UINT32 MStatus = RegRead32 (UartBase + 0x610);
++        if (MStatus & 0x20U) {
++          RegWrite32 (UartBase + 0x618, MStatus);
++          break;
++        }
++        gBS->Stall (10);
++      }
 +    }
 +  }
-+  FifoWords = RegRead32 (UartBase + 0x804) & 0x3FU;
-+  while (FifoWords--) {
-+    (VOID)RegRead32 (UartBase + 0x780);
-+  }
++  GeniUartDrainRxFifoWords (UartBase);
 +  RegWrite32 (UartBase + 0x618, 0xFFFFFFFFU);
 +  RegWrite32 (UartBase + 0x648, 0xFFFFFFFFU);
 +}
 +
 +STATIC BOOLEAN
-+GeniUartInit (IN CONST PAD_BOARD *Board)
++GeniUartInit (
++  IN CONST DT_GAMEPAD *Pad,
++  IN CONST PAD_CLOCK  *Clock
++)
 +{
-+  UINT64 Uart = Board->UartBase;
++  STATIC CONST CHAR8 *CONST WrapClocks[] = {
++    "gcc_qupv3_wrap_2_m_ahb_clk",
++    "gcc_qupv3_wrap_2_s_ahb_clk",
++  };
++  UINT64 Uart = Pad->UartBase;
 +  UINT32 FwRev;
++  UINT32 RxFifoDepth;
++  UINT8  UartDrv    = Pad->IsRetroid8250 ? TLMM_GPIO_16MA : TLMM_GPIO_2MA;
++  UINTN  ClockId    = 0;
++  UINT32 ResultFreq = 0;
 +
-+  if (!mTlmm) {
++  if (!mTlmm || !Clock || !Clock->VoteReg || !Clock->RcgBase) {
 +    return FALSE;
 +  }
 +
-+  // Enable QUPv3 wrapper + serial engine branch clocks in GCC.
-+  RegWrite32 (Board->VoteReg, RegRead32 (Board->VoteReg) | Board->VoteBits);
-+  gBS->Stall (100);
++  // Best-effort ClockDxe enable so ClockDxe votes for VDD_CX and GPLL0_OUT_EVEN
++  // when available, followed by direct GCC vote + RCG programming.
++  if (mClock) {
++    for (UINTN Index = 0; Index < ARRAY_SIZE (WrapClocks); Index++) {
++      if (!EFI_ERROR (mClock->GetClockID (mClock, WrapClocks[Index], &ClockId))) {
++        (VOID)mClock->EnableClock (mClock, ClockId);
++      }
++    }
++    if (Clock->SeClockName &&
++        !EFI_ERROR (mClock->GetClockID (mClock, Clock->SeClockName, &ClockId))) {
++      (VOID)mClock->SetClockFreqHz (
++        mClock, ClockId, 7372800U, CLOCK_FREQUENCY_HZ_CLOSEST, &ResultFreq
++      );
++      (VOID)mClock->EnableClock (mClock, ClockId);
++    }
++  }
 +
-+  // Configure RCG for 7,372,800 Hz (115200 * 64) from GPLL0_OUT_EVEN (300 MHz).
-+  RegWrite32 (Board->RcgBase + 0x04, 0x00002601U);
-+  RegWrite32 (Board->RcgBase + 0x08, 0x00000180U);
-+  RegWrite32 (Board->RcgBase + 0x0C, 0x0000C476U);
-+  RegWrite32 (Board->RcgBase + 0x10, 0x0000C2F6U);
-+  RegWrite32 (Board->RcgBase + 0x00, RegRead32 (Board->RcgBase + 0x00) | 0x1U);
-+  for (UINTN Spin = 0; Spin < 100; Spin++) {
-+    if ((RegRead32 (Board->RcgBase + 0x00) & 0x1U) == 0) {
++  // Vote for QUPv3 wrapper AHB/core clocks and serial engine branch clock.
++  RegWrite32 (Clock->VoteReg, RegRead32 (Clock->VoteReg) | Clock->VoteBits);
++  gBS->Stall (50);
++
++  // Configure RCG for 7,372,800 Hz (115200 * 64) from GPLL0_OUT_EVEN (300 MHz):
++  // CFG = 0x2601 (MND dual-edge, src=GPLL0_OUT_EVEN, div=1),
++  // M = 0x0180 (384), N = 0xC476 (~(15625 - 384)), D = 0xC2F6 (~15625).
++  RegWrite32 (Clock->RcgBase + 0x04, 0x00002601U);
++  RegWrite32 (Clock->RcgBase + 0x08, 0x00000180U);
++  RegWrite32 (Clock->RcgBase + 0x0C, 0x0000C476U);
++  RegWrite32 (Clock->RcgBase + 0x10, 0x0000C2F6U);
++  RegWrite32 (Clock->RcgBase + 0x00, RegRead32 (Clock->RcgBase + 0x00) | 0x1U);
++  for (UINTN Spin = 0; Spin < 500; Spin++) {
++    if ((RegRead32 (Clock->RcgBase + 0x00) & 0x1U) == 0) {
 +      break;
 +    }
 +    gBS->Stall (10);
 +  }
++  gBS->Stall (50);
 +
 +  // Verify TZ loaded GENI_SE_UART (protocol 2) into this serial engine.
 +  FwRev = RegRead32 (Uart + 0x068);
@@ -451,15 +1746,15 @@ index 8f671c7..fc8a124 100644
 +  // Route TX and RX pins to the QUPv3 serial engine in TLMM.
 +  (VOID)mTlmm->ConfigGpio (
 +    TlmmCfg (
-+      Board->TxGpio, Board->UartFunc, TLMM_GPIO_OUTPUT, TLMM_GPIO_PULL_UP,
-+      TLMM_GPIO_2MA
++      Pad->TxGpio, Clock->UartFunc, TLMM_GPIO_OUTPUT, TLMM_GPIO_PULL_UP,
++      UartDrv
 +    ),
 +    TLMM_GPIO_ENABLE
 +  );
 +  (VOID)mTlmm->ConfigGpio (
 +    TlmmCfg (
-+      Board->RxGpio, Board->UartFunc, TLMM_GPIO_INPUT, TLMM_GPIO_PULL_UP,
-+      TLMM_GPIO_2MA
++      Pad->RxGpio, Clock->UartFunc, TLMM_GPIO_INPUT, TLMM_GPIO_PULL_UP,
++      UartDrv
 +    ),
 +    TLMM_GPIO_ENABLE
 +  );
@@ -467,12 +1762,27 @@ index 8f671c7..fc8a124 100644
 +  GeniUartStop (Uart);
 +
 +  // Configure FIFO mode, 4x8-bit byte packing, and 115200 8N1 (div=4, 16x).
-+  RegWrite32 (Uart + 0x000, 0x0U);
++  // Note: Do NOT write Uart + 0x000 (SE_GENI_INIT_CFG_REVISION); TZ preloads
++  // SE firmware and XPU-locks the init config registers on QUPv3 UART SEs.
 +  RegWrite32 (Uart + 0x028, RegRead32 (Uart + 0x028) | 0x7FU);
-+  RegWrite32 (Uart + 0x020, 0x1U);
++  RegWrite32 (Uart + 0xE30, RegRead32 (Uart + 0xE30) | 0x0FU);
 +  RegWrite32 (Uart + 0x024, 0x7FU);
++  RegWrite32 (Uart + 0x020, 0x1U);
 +  RegWrite32 (Uart + 0x258, 0x0U);
 +  RegWrite32 (Uart + 0xE18, 0x0U);
++  RegWrite32 (Uart + 0x618, 0xFFFFFFFFU);
++  RegWrite32 (Uart + 0x648, 0xFFFFFFFFU);
++  RegWrite32 (Uart + 0xC44, 0xFFFFFFFFU);
++  RegWrite32 (Uart + 0xD44, 0xFFFFFFFFU);
++  RegWrite32 (Uart + 0xE1C, 0xFFFFFFFFU);
++
++  RxFifoDepth = (RegRead32 (Uart + 0xE28) >> 16) & 0x3FU;
++  RegWrite32 (Uart + 0x80C, 0x2U);
++  RegWrite32 (Uart + 0x810, 0x2U);
++  RegWrite32 (Uart + 0x814, (RxFifoDepth > 2U) ? (RxFifoDepth - 2U) : 0x2U);
++  RegWrite32 (Uart + 0x614, 0xBFFE007FU);
++  RegWrite32 (Uart + 0x644, 0x0FC03F3FU);
++
 +  RegWrite32 (Uart + 0x260, 0x0004380EU);
 +  RegWrite32 (Uart + 0x264, 0x000C3E0EU);
 +  RegWrite32 (Uart + 0x284, 0x0004380EU);
@@ -480,10 +1790,15 @@ index 8f671c7..fc8a124 100644
 +  RegWrite32 (Uart + 0x07C, 0x0U);
 +  RegWrite32 (Uart + 0x048, 0x41U);
 +  RegWrite32 (Uart + 0x04C, 0x41U);
++  RegWrite32 (Uart + 0x22C, 0x0U);
 +  RegWrite32 (Uart + 0x25C, 0x2U);
 +  RegWrite32 (Uart + 0x268, 0x8U);
 +  RegWrite32 (Uart + 0x26C, 0x0U);
-+  RegWrite32 (Uart + 0x280, 0x0U);
++  // Preserve hardware reset defaults in SE_UART_RX_TRANS_CFG (notably BIT(1)
++  // UART_RX_STALE_CHAR_EN), only clearing UART_RX_PAR_EN (BIT(4)), matching
++  // Linux qcom_geni_serial_set_termios(). Clearing BIT(1) breaks Linux RX DMA
++  // stale EOT detection on boots launched from the OpenABL menu.
++  RegWrite32 (Uart + 0x280, (RegRead32 (Uart + 0x280) & ~0x10U) | 0x2U);
 +  RegWrite32 (Uart + 0x28C, 0x8U);
 +  RegWrite32 (Uart + 0x294, 0xA0U);
 +  RegWrite32 (Uart + 0x2A4, 0x0U);
@@ -556,13 +1871,13 @@ index 8f671c7..fc8a124 100644
 +    Checksum ^= Frame[Index];
 +  }
 +  Frame[Len++] = Checksum;
-+  GeniUartTx (Keys->PadUartBase, Frame, Len);
++  GeniUartTx (Keys->PadConfig.UartBase, Frame, Len);
 +}
 +
 +STATIC VOID
 +GeniUartDrainRx (IN OUT INPUT_KEYS *Keys)
 +{
-+  UINT64 Uart       = Keys->PadUartBase;
++  UINT64 Uart = Keys->PadConfig.UartBase;
 +  UINT32 SStatus;
 +  UINT32 FifoStatus;
 +  UINT32 WordCnt;
@@ -570,37 +1885,42 @@ index 8f671c7..fc8a124 100644
 +  if (!Uart) {
 +    return;
 +  }
-+  SStatus    = RegRead32 (Uart + 0x640);
-+  FifoStatus = RegRead32 (Uart + 0x804);
-+  WordCnt    = FifoStatus & 0x01FFFFFFU;
-+  if (WordCnt > 0) {
-+    BOOLEAN LastPartial = (FifoStatus & 0x80000000U) != 0;
-+    UINT32  LastBytes   = (FifoStatus >> 28) & 0x7U;
-+    UINT32  TotalBytes  = 4U * (WordCnt - 1);
++  for (UINTN Pass = 0; Pass < 8; Pass++) {
++    SStatus    = RegRead32 (Uart + 0x640);
++    FifoStatus = RegRead32 (Uart + 0x804);
++    WordCnt    = FifoStatus & 0x3FU;
++    if (WordCnt > 0) {
++      BOOLEAN LastPartial = (FifoStatus & 0x80000000U) != 0;
++      UINT32  LastBytes   = (FifoStatus >> 28) & 0x7U;
++      UINT32  TotalBytes  = 4U * (WordCnt - 1);
 +
-+    if (LastPartial && LastBytes) {
-+      TotalBytes += LastBytes;
-+    } else {
-+      TotalBytes += 4U;
-+    }
-+    for (UINT32 WordIdx = 0; WordIdx < WordCnt; WordIdx++) {
-+      UINT32 Word  = RegRead32 (Uart + 0x780);
-+      UINT32 Chunk = (TotalBytes >= 4U) ? 4U : TotalBytes;
-+      TotalBytes  -= Chunk;
-+      for (UINT32 Byte = 0; Byte < Chunk; Byte++) {
-+        UINT8 Val = (UINT8)((Word >> (8 * Byte)) & 0xFFU);
-+        if (Keys->PadRxLen >= sizeof (Keys->PadRxBuf)) {
-+          CopyMem (
-+            Keys->PadRxBuf, Keys->PadRxBuf + 1, sizeof (Keys->PadRxBuf) - 1
-+          );
-+          Keys->PadRxLen = sizeof (Keys->PadRxBuf) - 1;
++      if (LastPartial && LastBytes) {
++        TotalBytes += LastBytes;
++      } else {
++        TotalBytes += 4U;
++      }
++      for (UINT32 WordIdx = 0; WordIdx < WordCnt; WordIdx++) {
++        UINT32 Word  = RegRead32 (Uart + 0x780);
++        UINT32 Chunk = (TotalBytes >= 4U) ? 4U : TotalBytes;
++        TotalBytes -= Chunk;
++        for (UINT32 Byte = 0; Byte < Chunk; Byte++) {
++          UINT8 Val = (UINT8)((Word >> (8 * Byte)) & 0xFFU);
++          if (Keys->PadRxLen >= sizeof (Keys->PadRxBuf)) {
++            CopyMem (
++              Keys->PadRxBuf, Keys->PadRxBuf + 1, sizeof (Keys->PadRxBuf) - 1
++            );
++            Keys->PadRxLen = sizeof (Keys->PadRxBuf) - 1;
++          }
++          Keys->PadRxBuf[Keys->PadRxLen++] = Val;
 +        }
-+        Keys->PadRxBuf[Keys->PadRxLen++] = Val;
 +      }
 +    }
-+  }
-+  if (SStatus) {
-+    RegWrite32 (Uart + 0x648, SStatus);
++    if (SStatus) {
++      RegWrite32 (Uart + 0x648, SStatus);
++    }
++    if (WordCnt == 0) {
++      break;
++    }
 +  }
 +}
 +
@@ -626,59 +1946,75 @@ index 8f671c7..fc8a124 100644
 +)
 +{
 +  UINT16 Btn;
-+  INT16  Ly    = 0;
-+  INT16  Ry    = 0;
-+  INT16  BestY = 0;
 +
 +  if (PayloadLen < 6) {
 +    return;
 +  }
 +  Btn = (UINT16)Frame[8] | ((UINT16)Frame[9] << 8);
-+  if (PayloadLen >= 14) {
-+    Ly    = -(INT16)((UINT16)Frame[16] | ((UINT16)Frame[17] << 8));
-+    Ry    = -(INT16)((UINT16)Frame[20] | ((UINT16)Frame[21] << 8));
-+    BestY = (Ly < -250 || Ly > 250) ? Ly : Ry;
-+  }
 +
-+  if (Keys->PadStickUp) {
-+    if (BestY > -250) {
-+      Keys->PadStickUp = FALSE;
++  // Only map the digital D-Pad directions (BIT(0)..BIT(3)), which are
++  // identical across all Retroid and AYN handhelds. Face buttons and analog
++  // sticks are intentionally ignored.
++  // [0] = INPUT_UP    (D-Pad Up,    BIT(0))
++  // [1] = INPUT_DOWN  (D-Pad Down,  BIT(1))
++  // [2] = INPUT_LEFT  (D-Pad Left,  BIT(2))
++  // [3] = INPUT_RIGHT (D-Pad Right, BIT(3))
++  Keys->PadLiveHeld[0] = (Btn & (1U << 0)) != 0;
++  Keys->PadLiveHeld[1] = (Btn & (1U << 1)) != 0;
++  Keys->PadLiveHeld[2] = (Btn & (1U << 2)) != 0;
++  Keys->PadLiveHeld[3] = (Btn & (1U << 3)) != 0;
++
++  if (!Keys->PadFirstFrameSeen) {
++    Keys->PadFirstFrameSeen = TRUE;
++    for (UINTN Index = 0; Index < 4; Index++) {
++      Keys->PadBtn[Index].HeldAtStart = Keys->PadLiveHeld[Index];
++      Keys->PadBtn[Index].PrevHeld    = Keys->PadLiveHeld[Index];
 +    }
-+  } else if (BestY < -450) {
-+    Keys->PadStickUp = TRUE;
 +  }
++}
 +
-+  if (Keys->PadStickDown) {
-+    if (BestY < 250) {
-+      Keys->PadStickDown = FALSE;
++STATIC BOOLEAN
++PollLevelButton (
++  IN OUT LEVEL_BTN *Btn,
++  IN BOOLEAN        Held,
++  IN INPUT          Key,
++  IN UINT64         Now,
++  IN UINT64         DebounceMs,
++  OUT INPUT        *Out
++);
++
++STATIC VOID
++EmitGamepadButtons (
++  IN OUT INPUT_KEYS   *Keys,
++  IN UINT64            Now,
++  IN OUT INPUT_EVENTS *Out
++)
++{
++  STATIC CONST INPUT PadMap[4] = {INPUT_UP, INPUT_DOWN, INPUT_LEFT,
++                                  INPUT_RIGHT};
++  INPUT              Decoded;
++
++  for (UINTN Index = 0; Index < 4; Index++) {
++    if (PollLevelButton (
++          &Keys->PadBtn[Index], Keys->PadLiveHeld[Index], PadMap[Index], Now, 0,
++          &Decoded
++        )) {
++      (VOID)VecPush (Out, Decoded);
 +    }
-+  } else if (BestY > 450) {
-+    Keys->PadStickDown = TRUE;
 +  }
-+
-+  // PadHeldAtStart is unused here; store current held state in PadHeldAtStart
-+  // slots as live state for PollGamepad:
-+  // [0] = INPUT_UP     (D-Pad Up BIT(0) or Analog Stick Up)
-+  // [1] = INPUT_DOWN   (D-Pad Down BIT(1) or Analog Stick Down)
-+  // [2] = INPUT_SELECT (BTN_SOUTH BIT(7), BTN_EAST BIT(6), BTN_START BIT(11),
-+  //                     or D-Pad Right BIT(3))
-+  // [3] = INPUT_BACK   (BTN_WEST BIT(5), BTN_NORTH BIT(4), BTN_SELECT BIT(10),
-+  //                     BTN_TL BIT(8), or D-Pad Left BIT(2))
-+  Keys->PadHeldAtStart[0] = ((Btn & (1U << 0)) != 0) || Keys->PadStickUp;
-+  Keys->PadHeldAtStart[1] = ((Btn & (1U << 1)) != 0) || Keys->PadStickDown;
-+  Keys->PadHeldAtStart[2] =
-+    (Btn & ((1U << 7) | (1U << 6) | (1U << 11) | (1U << 3))) != 0;
-+  Keys->PadHeldAtStart[3] =
-+    (Btn & ((1U << 5) | (1U << 4) | (1U << 10) | (1U << 8) | (1U << 2))) != 0;
 +}
 +
 +STATIC VOID
 +GamepadParseRx (
-+  IN OUT INPUT_KEYS *Keys,
-+  OUT BOOLEAN       *SawVersion
++  IN OUT INPUT_KEYS   *Keys,
++  IN UINT64            Now,
++  OUT BOOLEAN         *SawVersion,
++  OUT BOOLEAN         *SawStatus,
++  IN OUT INPUT_EVENTS *Out
 +)
 +{
 +  *SawVersion = FALSE;
++  *SawStatus  = FALSE;
 +  while (Keys->PadRxLen >= 9) {
 +    UINT16 PayloadLen;
 +    UINTN  FrameLen;
@@ -711,6 +2047,8 @@ index 8f671c7..fc8a124 100644
 +    } else if (Keys->PadRxBuf[5] == 0x02) {
 +      Keys->PadActive = TRUE;
 +      PadUpdateStatus (Keys, Keys->PadRxBuf, PayloadLen);
++      EmitGamepadButtons (Keys, Now, Out);
++      *SawStatus = TRUE;
 +    }
 +    PadDropRxBytes (Keys, FrameLen);
 +  }
@@ -718,9 +2056,9 @@ index 8f671c7..fc8a124 100644
 +
 +STATIC VOID
 +PollGamepad (
-+  IN OUT INPUT_KEYS *Keys,
-+  IN UINT64          Now,
-+  OUT BOOLEAN        Held[4]
++  IN OUT INPUT_KEYS   *Keys,
++  IN UINT64            Now,
++  IN OUT INPUT_EVENTS *Out
 +)
 +{
 +  STATIC CONST UINT8 Cmd0701[]  = {0x07, 0x01};
@@ -729,48 +2067,56 @@ index 8f671c7..fc8a124 100644
 +  STATIC CONST UINT8 CmdPar[]   = {0x05, 0x01, 0x00, 0x00, 0x00,
 +                                   0x28, 0x00, 0x00, 0x00, 0x07};
 +  BOOLEAN            SawVersion = FALSE;
++  BOOLEAN            SawStatus  = FALSE;
 +
-+  for (UINTN Index = 0; Index < 4; Index++) {
-+    Held[Index] = FALSE;
++  if (!Keys->PadConfigured) {
++    DT_GAMEPAD DefaultPad;
++
++    if (!DefaultGamepadForChip (&DefaultPad)) {
++      return;
++    }
++    Keys->PadConfigured = TRUE;
++    Keys->PadConfig     = DefaultPad;
 +  }
 +
 +  if (!Keys->PadInitDone) {
-+    PAD_BOARD Board;
++    PAD_CLOCK Clock;
 +
 +    InitHwButtons ();
 +    Keys->PadInitDone = TRUE;
-+    if (!GamepadBoardOf (&Board) || !GeniUartInit (&Board)) {
++    if (!GamepadClockOf (&Keys->PadConfig, &Clock) ||
++        !GeniUartInit (&Keys->PadConfig, &Clock)) {
 +      Keys->PadStep = 99;
 +      return;
 +    }
-+    Keys->PadUartBase      = Board.UartBase;
-+    Keys->PadEnGpio        = Board.EnGpio;
-+    Keys->PadRstGpio       = Board.RstGpio;
-+    Keys->PadIsRetroid8250 = Board.IsRetroid8250;
-+    PadGpioOut (Board.VddGpio, TLMM_GPIO_HIGH);
-+    PadGpioOut (Board.BootGpio, TLMM_GPIO_LOW);
-+    PadGpioOut (Board.EnGpio, TLMM_GPIO_LOW);
-+    PadGpioOut (Board.RstGpio, TLMM_GPIO_LOW);
-+    Keys->PadStep   = 1;
-+    Keys->PadNextMs = Now + 80;
++    PadGpioOut (Keys->PadConfig.VddGpio, TLMM_GPIO_HIGH);
++    PadGpioOut (Keys->PadConfig.BootGpio, TLMM_GPIO_LOW);
++    PadGpioOut (Keys->PadConfig.EnGpio, TLMM_GPIO_LOW);
++    PadGpioOut (Keys->PadConfig.RstGpio, TLMM_GPIO_LOW);
++    Keys->PadStep       = 1;
++    Keys->PadNextMs     = Now + 100;
++    Keys->PadLastPollMs = Now;
 +    return;
 +  }
 +
-+  if (Keys->PadStep == 99 || !Keys->PadUartBase) {
++  if (Keys->PadStep == 99 || !Keys->PadConfig.UartBase) {
 +    return;
 +  }
++
++  Keys->PadLastPollMs = Now;
 +
 +  GeniUartDrainRx (Keys);
-+  GamepadParseRx (Keys, &SawVersion);
++  GamepadParseRx (Keys, Now, &SawVersion, &SawStatus, Out);
 +
 +  switch (Keys->PadStep) {
 +  case 1:
 +    if (Now >= Keys->PadNextMs) {
-+      PadGpioOut (Keys->PadEnGpio, TLMM_GPIO_HIGH);
-+      PadGpioOut (Keys->PadRstGpio, TLMM_GPIO_HIGH);
++      PadGpioOut (Keys->PadConfig.EnGpio, TLMM_GPIO_HIGH);
++      PadGpioOut (Keys->PadConfig.RstGpio, TLMM_GPIO_HIGH);
 +      Keys->PadRxLen  = 0;
-+      Keys->PadStep   = Keys->PadIsRetroid8250 ? 10 : 2;
-+      Keys->PadNextMs = Now + (Keys->PadIsRetroid8250 ? 100 : 60);
++      Keys->PadSeq    = 0;
++      Keys->PadStep   = Keys->PadConfig.IsRetroid8250 ? 10 : 2;
++      Keys->PadNextMs = Now + (Keys->PadConfig.IsRetroid8250 ? 150 : 200);
 +    }
 +    break;
 +  case 2:
@@ -778,23 +2124,14 @@ index 8f671c7..fc8a124 100644
 +      Keys->PadRxLen = 0;
 +      PadSendCmd (Keys, 0x01, CmdVer, sizeof (CmdVer));
 +      Keys->PadStep   = 3;
-+      Keys->PadNextMs = Now + 400;
++      Keys->PadNextMs = Now + 80;
 +    }
 +    break;
 +  case 3:
-+    if (SawVersion || Keys->PadActive) {
++    if (SawVersion || Keys->PadActive || Now >= Keys->PadNextMs) {
 +      PadSendCmd (Keys, 0x01, CmdPar, sizeof (CmdPar));
 +      Keys->PadActive = TRUE;
 +      Keys->PadStep   = 20;
-+    } else if (Now >= Keys->PadNextMs) {
-+      if (++Keys->PadAttempts < 3) {
-+        PadGpioOut (Keys->PadEnGpio, TLMM_GPIO_LOW);
-+        PadGpioOut (Keys->PadRstGpio, TLMM_GPIO_LOW);
-+        Keys->PadStep   = 1;
-+        Keys->PadNextMs = Now + 80;
-+      } else {
-+        Keys->PadStep = 99;
-+      }
 +    }
 +    break;
 +  case 10:
@@ -844,52 +2181,189 @@ index 8f671c7..fc8a124 100644
 +    break;
 +  }
 +
-+  if (Keys->PadActive) {
-+    for (UINTN Index = 0; Index < 4; Index++) {
-+      Held[Index] = Keys->PadHeldAtStart[Index];
-+    }
++  if (Keys->PadActive && !SawStatus) {
++    EmitGamepadButtons (Keys, Now, Out);
 +  }
 +}
 +
 +VOID
 +InputKeysClose (IN OUT INPUT_KEYS *Keys)
 +{
-+  if (!Keys->PadInitDone || !Keys->PadUartBase) {
++  if (!Keys->PadInitDone || Keys->PadStep == 99 || !Keys->PadConfig.UartBase) {
 +    return;
 +  }
-+  PadGpioOut (Keys->PadEnGpio, TLMM_GPIO_LOW);
-+  PadGpioOut (Keys->PadRstGpio, TLMM_GPIO_LOW);
++  PadGpioOut (Keys->PadConfig.EnGpio, TLMM_GPIO_LOW);
++  PadGpioOut (Keys->PadConfig.RstGpio, TLMM_GPIO_LOW);
 +  gBS->Stall (1000);
-+  GeniUartStop (Keys->PadUartBase);
-+  Keys->PadActive   = FALSE;
-+  Keys->PadUartBase = 0;
-+  Keys->PadStep     = 99;
++  GeniUartStop (Keys->PadConfig.UartBase);
++  Keys->PadActive = FALSE;
++  Keys->PadStep   = 99;
++}
++
++VOID
++InputKeysConfigureGamepad (
++  IN OUT INPUT_KEYS   *Keys,
++  IN CONST DT_GAMEPAD *Pad OPTIONAL
++)
++{
++  DT_GAMEPAD Fallback;
++
++  if (!Pad && DefaultGamepadForChip (&Fallback)) {
++    Pad = &Fallback;
++  }
++  if (!Pad) {
++    InputKeysClose (Keys);
++    Keys->PadConfigured = FALSE;
++    Keys->PadConfig     = (DT_GAMEPAD){0};
++    Keys->PadInitDone   = FALSE;
++    return;
++  }
++  if (Keys->PadConfigured &&
++      CompareMem (&Keys->PadConfig, Pad, sizeof (*Pad)) == 0) {
++    return;
++  }
++  InputKeysClose (Keys);
++  Keys->PadConfigured     = TRUE;
++  Keys->PadConfig         = *Pad;
++  Keys->PadInitDone       = FALSE;
++  Keys->PadActive         = FALSE;
++  Keys->PadFirstFrameSeen = FALSE;
++  Keys->PadStep           = 0;
++  Keys->PadAttempts       = 0;
++  Keys->PadSeq            = 0;
++  Keys->PadRxLen          = 0;
++  for (UINTN Index = 0; Index < 4; Index++) {
++    Keys->PadLiveHeld[Index] = FALSE;
++    Keys->PadBtn[Index]      = (LEVEL_BTN){0};
++  }
 +}
  
  // Reads the next key the UI uses, skipping others. Returns FALSE when none
  // is waiting, the read fails, or the character is a UTF-16 surrogate.
-@@ -61,11 +843,26 @@ ReadKey (OUT INPUT *Out)
+@@ -29,17 +1045,32 @@ ReadKey (OUT INPUT *Out)
+       switch (Key.ScanCode) {
+       case SCAN_UP:
+       case SCAN_VOLUME_UP:
++        if (mPmicGpio && mHasVolUpGpio) {
++          continue;
++        }
+         *Out = INPUT_UP;
+         return TRUE;
+       case SCAN_DOWN:
+       case SCAN_VOLUME_DOWN:
++        if (mPwron) {
++          continue;
++        }
+         *Out = INPUT_DOWN;
+         return TRUE;
++      case SCAN_LEFT:
++        *Out = INPUT_LEFT;
++        return TRUE;
++      case SCAN_RIGHT:
++        *Out = INPUT_RIGHT;
++        return TRUE;
+       case SCAN_ESC:
+         *Out = INPUT_BACK;
+         return TRUE;
+       // Qualcomm keypad drivers report the power key as SCAN_SUSPEND.
+       case SCAN_SUSPEND:
++        if (mPwron) {
++          continue;
++        }
+         *Out = INPUT_SELECT;
+         return TRUE;
+       }
+@@ -60,12 +1091,95 @@ ReadKey (OUT INPUT *Out)
+   }
  }
  
++#define BTN_RELEASE_DEBOUNCE_MS 20ULL
++
++STATIC BOOLEAN
++PollLevelButton (
++  IN OUT LEVEL_BTN *Btn,
++  IN BOOLEAN        Held,
++  IN INPUT          Key,
++  IN UINT64         Now,
++  IN UINT64         DebounceMs,
++  OUT INPUT        *Out
++)
++{
++  UINT64 Tick = Now ? Now : 1;
++
++  if (Btn->HeldAtStart) {
++    if (!Held) {
++      if (DebounceMs == 0) {
++        Btn->HeldAtStart = FALSE;
++        Btn->PrevHeld    = FALSE;
++        Btn->ReleaseMs   = 0;
++      } else if (Btn->ReleaseMs == 0) {
++        Btn->ReleaseMs = Tick;
++      } else if (Tick - Btn->ReleaseMs >= DebounceMs) {
++        Btn->HeldAtStart = FALSE;
++        Btn->PrevHeld    = FALSE;
++        Btn->ReleaseMs   = 0;
++      }
++    } else {
++      Btn->ReleaseMs = 0;
++    }
++    return FALSE;
++  }
++
++  if (Held) {
++    Btn->ReleaseMs = 0;
++    if (!Btn->PrevHeld) {
++      Btn->PrevHeld    = TRUE;
++      Btn->HoldStartMs = Tick;
++      Btn->LastEmitMs  = Tick;
++      *Out             = Key;
++      return TRUE;
++    }
++    if ((Key == INPUT_UP || Key == INPUT_DOWN) &&
++        Tick - Btn->HoldStartMs >= KEY_REPEAT_DELAY_MS &&
++        Tick - Btn->LastEmitMs >= KEY_REPEAT_EVERY_MS) {
++      Btn->LastEmitMs = Tick;
++      *Out            = Key;
++      return TRUE;
++    }
++    return FALSE;
++  }
++
++  if (Btn->PrevHeld) {
++    if (DebounceMs == 0) {
++      Btn->PrevHeld  = FALSE;
++      Btn->ReleaseMs = 0;
++    } else if (Btn->ReleaseMs == 0) {
++      Btn->ReleaseMs = Tick;
++    } else if (Tick - Btn->ReleaseMs >= DebounceMs) {
++      Btn->PrevHeld  = FALSE;
++      Btn->ReleaseMs = 0;
++    }
++  }
++  return FALSE;
++}
++
  BOOLEAN
 -InputKeysHeldAtStart (IN INPUT_KEYS *Keys)
 +InputKeysHeldAtStart (IN OUT INPUT_KEYS *Keys)
  {
 -  INPUT Key;
 +  INPUT   Key;
-+  BOOLEAN Held = ReadKey (&Key);
++  BOOLEAN Held;
 +  BOOLEAN Hw[3];
  
 -  return ReadKey (&Key);
++  PollHwButtons (Hw);
++  Held = ReadKey (&Key);
 +  // Drain any remaining buffered strokes (without calling ConIn->Reset,
 +  // which in Qualcomm's ButtonsDxe zeroes poll_count without clearing
 +  // boot_keys_latched).
 +  while (ReadKey (&Key)) {
 +  }
-+  PollHwButtons (Hw);
 +  for (UINTN Index = 0; Index < 3; Index++) {
-+    Keys->HwHeldAtStart[Index] = Hw[Index];
-+    Keys->HwPrevHeld[Index]    = Hw[Index];
++    Keys->HwBtn[Index].HeldAtStart = Hw[Index];
++    Keys->HwBtn[Index].PrevHeld    = Hw[Index];
++    Keys->HwBtn[Index].ReleaseMs   = 0;
 +    if (Hw[Index]) {
 +      Held = TRUE;
 +    }
@@ -898,101 +2372,95 @@ index 8f671c7..fc8a124 100644
  }
  
  VOID
-@@ -75,9 +872,14 @@ InputKeysPoll (
+@@ -75,18 +1189,30 @@ InputKeysPoll (
    IN OUT INPUT_EVENTS *Out
  )
  {
 -  INPUT   Key;
 -  INPUT   Decoded;
 -  BOOLEAN Any = FALSE;
-+  STATIC CONST INPUT HwMap[3]  = {INPUT_UP, INPUT_DOWN, INPUT_SELECT};
-+  STATIC CONST INPUT PadMap[4] = {INPUT_UP, INPUT_DOWN, INPUT_SELECT,
-+                                  INPUT_BACK};
++  STATIC CONST INPUT HwMap[3] = {INPUT_UP, INPUT_DOWN, INPUT_SELECT};
 +  INPUT              Key;
 +  INPUT              Decoded;
 +  BOOLEAN            Hw[3];
-+  BOOLEAN            Pad[4];
-+  BOOLEAN            Any = FALSE;
++  BOOLEAN            AnyConIn = FALSE;
  
++  PollHwButtons (Hw);
    while (ReadKey (&Key)) {
-     Any = TRUE;
-@@ -86,6 +888,41 @@ InputKeysPoll (
+-    Any = TRUE;
++    AnyConIn = TRUE;
+     // The input is lost if memory runs out.
+     if (KeysPress (&Keys->Decoder, Key, Now, &Decoded)) {
        (VOID)VecPush (Out, Decoded);
      }
    }
-+  PollHwButtons (Hw);
-+  for (UINTN Index = 0; Index < 3; Index++) {
-+    if (Keys->HwHeldAtStart[Index]) {
-+      if (!Hw[Index]) {
-+        Keys->HwHeldAtStart[Index] = FALSE;
-+        Keys->HwPrevHeld[Index]    = FALSE;
-+      }
-+      continue;
-+    }
-+    if (Keys->HwPrevHeld[Index] && !Hw[Index] &&
-+        Keys->Decoder.Held && Keys->Decoder.Key == HwMap[Index]) {
-+      Keys->Decoder.Held = FALSE;
-+    }
-+    Keys->HwPrevHeld[Index] = Hw[Index];
-+    if (Hw[Index]) {
-+      Any = TRUE;
-+      if (KeysPress (&Keys->Decoder, HwMap[Index], Now, &Decoded)) {
-+        (VOID)VecPush (Out, Decoded);
-+      }
-+    }
-+  }
-+  PollGamepad (Keys, Now, Pad);
-+  for (UINTN Index = 0; Index < 4; Index++) {
-+    if (Keys->PadPrevHeld[Index] && !Pad[Index] &&
-+        Keys->Decoder.Held && Keys->Decoder.Key == PadMap[Index]) {
-+      Keys->Decoder.Held = FALSE;
-+    }
-+    Keys->PadPrevHeld[Index] = Pad[Index];
-+    if (Pad[Index]) {
-+      Any = TRUE;
-+      if (KeysPress (&Keys->Decoder, PadMap[Index], Now, &Decoded)) {
-+        (VOID)VecPush (Out, Decoded);
-+      }
-+    }
-+  }
-   if (!Any) {
+-  if (!Any) {
++  if (!AnyConIn) {
      KeysIdle (&Keys->Decoder, Now);
    }
++  for (UINTN Index = 0; Index < 3; Index++) {
++    if (PollLevelButton (
++          &Keys->HwBtn[Index], Hw[Index], HwMap[Index], Now,
++          BTN_RELEASE_DEBOUNCE_MS, &Decoded
++        )) {
++      (VOID)VecPush (Out, Decoded);
++    }
++  }
++  PollGamepad (Keys, Now, Out);
+ }
 diff --git a/Efi/Input.h b/Efi/Input.h
-index d986632..762c4ef 100644
+index d986632..4f08a82 100644
 --- a/Efi/Input.h
 +++ b/Efi/Input.h
-@@ -21,7 +21,25 @@
+@@ -18,10 +18,34 @@
+ #include "Base/OablBase.h"
+ 
+ #include "Base/Buffer.h"
++#include "Core/DeviceTree.h"
  #include "Ui/Ui.h"
  
++typedef struct _LEVEL_BTN {
++  BOOLEAN HeldAtStart;
++  BOOLEAN PrevHeld;
++  UINT64  HoldStartMs;
++  UINT64  LastEmitMs;
++  UINT64  ReleaseMs;
++} LEVEL_BTN;
++
  typedef struct _INPUT_KEYS {
 -  KEYS Decoder;
-+  KEYS    Decoder;
-+  BOOLEAN HwHeldAtStart[3];
-+  BOOLEAN HwPrevHeld[3];
-+  BOOLEAN PadHeldAtStart[4];
-+  BOOLEAN PadPrevHeld[4];
-+  BOOLEAN PadStickUp;
-+  BOOLEAN PadStickDown;
-+  BOOLEAN PadInitDone;
-+  BOOLEAN PadActive;
-+  BOOLEAN PadIsRetroid8250;
-+  UINT8   PadStep;
-+  UINT8   PadAttempts;
-+  UINT8   PadSeq;
-+  UINT16  PadEnGpio;
-+  UINT16  PadRstGpio;
-+  UINT64  PadUartBase;
-+  UINT64  PadNextMs;
-+  UINTN   PadRxLen;
-+  UINT8   PadRxBuf[256];
++  KEYS       Decoder;
++  LEVEL_BTN  HwBtn[3];
++  LEVEL_BTN  PadBtn[4];
++  BOOLEAN    PadConfigured;
++  DT_GAMEPAD PadConfig;
++  BOOLEAN    PadFirstFrameSeen;
++  BOOLEAN    PadLiveHeld[4];
++  BOOLEAN    PadInitDone;
++  BOOLEAN    PadActive;
++  UINT8      PadStep;
++  UINT8      PadAttempts;
++  UINT8      PadSeq;
++  UINT64     PadNextMs;
++  UINT64     PadLastPollMs;
++  UINTN      PadRxLen;
++  UINT8      PadRxBuf[256];
  } INPUT_KEYS;
  
  typedef struct _INPUT_EVENTS OABL_VEC (INPUT) INPUT_EVENTS;
-@@ -32,10 +50,15 @@ InputKeysNew (VOID)
+@@ -32,10 +56,24 @@ InputKeysNew (VOID)
    return (INPUT_KEYS){0};
  }
  
++// Enables or disables handheld gamepad polling using the UART and GPIO
++// configuration parsed from the active devicetree. Passing NULL disables
++// gamepad polling without touching any hardware registers or GPIOs.
++VOID
++InputKeysConfigureGamepad (
++  IN OUT INPUT_KEYS   *Keys,
++  IN CONST DT_GAMEPAD *Pad OPTIONAL
++);
++
 +// Returns TRUE if Volume Down is currently held on the PMIC PON RESIN_N
 +// line, used by Early() as a Fastboot escape hatch before running quirks.
 +BOOLEAN
@@ -1006,7 +2474,7 @@ index d986632..762c4ef 100644
  
  // Feeds every waiting key through the decoder at time Now (ms) and appends
  // the resulting inputs to Out. Caller frees Out with VecFree.
-@@ -46,4 +69,9 @@ InputKeysPoll (
+@@ -46,4 +84,9 @@ InputKeysPoll (
    IN OUT INPUT_EVENTS *Out
  );
  
@@ -1017,7 +2485,7 @@ index d986632..762c4ef 100644
 +
  #endif
 diff --git a/Efi/Models.c b/Efi/Models.c
-index 6d1de23..0323c1c 100644
+index 6d1de23..ef244c4 100644
 --- a/Efi/Models.c
 +++ b/Efi/Models.c
 @@ -70,12 +70,16 @@ BlobFor (
@@ -1038,6 +2506,62 @@ index 6d1de23..0323c1c 100644
    VecFree (&Dtbs);
    return Found;
  }
+@@ -106,13 +110,19 @@ AddModels (
+     for (UINTN Index2 = 0; Index2 < Found->Count && !Known; Index2++) {
+       Known = AsciiStrEq (Found->Items[Index2].Name, Info.Model);
+     }
+-    if (!Known && VecPush (
+-                    Found, (SCANNED_MODEL){Info.Model, Info.HasPanelRotation,
+-                                           Info.PanelRotation}
+-                  )) {
+-      // Found owns the name now.
+-      Info.Model = NULL;
+-      Added++;
++    if (!Known) {
++      DT_GAMEPAD Gamepad;
++      BOOLEAN    HasGamepad =
++        DtGamepadConfig (Blob, Dtbs.Items[Index].Size, &Gamepad);
++
++      if (VecPush (
++            Found, (SCANNED_MODEL){Info.Model, Info.HasPanelRotation,
++                                   Info.PanelRotation, HasGamepad, Gamepad}
++          )) {
++        // Found owns the name now.
++        Info.Model = NULL;
++        Added++;
++      }
+     }
+     DtInfoFree (&Info);
+   }
+diff --git a/Efi/Models.h b/Efi/Models.h
+index 81b2209..3353370 100644
+--- a/Efi/Models.h
++++ b/Efi/Models.h
+@@ -21,16 +21,20 @@
+ #include "Efi/Efi.h"
+ 
+ #include "Base/Buffer.h"
++#include "Core/DeviceTree.h"
+ #include "Efi/Serial.h"
+ 
+ // The boot image files, in the order the ABL tries them.
+ extern CONST CHAR8 *CONST gModelsBootImages[4];
+ 
+-// A model name and its panel rotation in degrees, if the devicetree has one.
++// A model name, its panel rotation in degrees (if the devicetree has one), and
++// its optional UART handheld gamepad configuration.
+ typedef struct _SCANNED_MODEL {
+-  CHAR8  *Name;
+-  BOOLEAN HasRotation;
+-  UINT16  Rotation;
++  CHAR8     *Name;
++  BOOLEAN    HasRotation;
++  UINT16     Rotation;
++  BOOLEAN    HasGamepad;
++  DT_GAMEPAD Gamepad;
+ } SCANNED_MODEL;
+ 
+ typedef struct _SCANNED_MODELS OABL_VEC (SCANNED_MODEL) SCANNED_MODELS;
 diff --git a/Efi/Qcom.c b/Efi/Qcom.c
 index 5feeeb6..8748d99 100644
 --- a/Efi/Qcom.c
@@ -1069,24 +2593,10 @@ index 5feeeb6..8748d99 100644
  
  BOOLEAN
 diff --git a/Efi/Quirks.c b/Efi/Quirks.c
-index 1f0e7bf..1cd8b80 100644
+index 1f0e7bf..91a431b 100644
 --- a/Efi/Quirks.c
 +++ b/Efi/Quirks.c
-@@ -290,6 +290,13 @@ QuirksSignalSdDetect (VOID)
-   SignalGroup (&mDetectSdCard);
- }
- 
-+// SdccDxe: power-cycling the SD card rails so a card left in 1.8 V signaling
-+// mode by Android resets back to 3.3 V before SdccDxe sends ACMD41 with
-+// S18R=0. On RPMh/VRM platforms (SM8550/QCS8550), Android's HLOS DRV0 vote
-+// stays latched in VRM across a warm reboot, so MAX(DRV0, DRV2) prevents
-+// EFI_NPA_PROTOCOL (DRV2) from turning ldob9 off; EFI_QCOM_PMIC_VREG_PROTOCOL
-+// writes directly over SPMI to LDO_EN_CTL and LDO_VSET to force a true power
-+// cycle and restore 2.952 V IO signaling on ldob8.
- // SdccDxe: the 1.8 V request
- 
- // The movk that sets S18R in the ACMD41 argument and what follows it, in
-@@ -308,15 +315,15 @@ STATIC CONST UINT8 mAcmd41[2][24] = {
+@@ -308,15 +308,16 @@ STATIC CONST UINT8 mAcmd41[2][24] = {
  };
  STATIC CONST UINT8 mAcmd41Mask[2][24] = {
    {1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1},
@@ -1100,13 +2610,109 @@ index 1f0e7bf..1cd8b80 100644
  #define MOVK_XPC_S18R_CLEAR 0x72aa1ff5u
 -// SM8650 and SM8750 chip ids, whose cards get XPC.
 -STATIC CONST UINT32 mXpcChips[] = {682, 639, 706};
-+// SM8250, SM8550/QCS8550, SM8650 and SM8750 chip ids, whose cards get XPC.
-+STATIC CONST UINT32 mXpcChips[] = {356, 519, 536, 603, 682, 639, 706};
++// SM8250, SM8550/QCS8550/SG3xG2, SM8650 and SM8750/CQ8725S chip ids, whose
++// cards get XPC.
++STATIC CONST UINT32 mXpcChips[] = {356, 519, 536, 601, 603, 682, 618, 639, 706};
  #define MAX_SITES 16
  
  STATIC BOOLEAN
+@@ -895,6 +896,8 @@ SdCmdPullup (IN LOG_SINK Log)
+ #define SD_SLOT     1ull
+ #define SLOT_STRIDE 0x100ull
+ 
++STATIC UINT64 mSdccSite;
++
+ // Finds the base and size of the loaded image containing Addr.
+ STATIC BOOLEAN
+ ImageAround (
+@@ -1189,7 +1192,8 @@ QuirksSdccUhs (
+ #endif
+ #ifdef OABL_SD_DIAGNOSTICS
+   if (Sites.Count > 0) {
+-    SdSlotReport (Sites.Items[0], "before", Log);
++    mSdccSite = Sites.Items[0];
++    SdSlotReport (mSdccSite, "before", Log);
+   }
+ #endif
+ #ifdef OABL_SDCC_SM7675
+@@ -1199,19 +1203,6 @@ QuirksSdccUhs (
+     // Detection runs inside SignalEvent, as its notify TPL is above ours.
+     QuirksSignalSdDetect ();
+   }
+-  for (UINTN Index = 0; Index < Tries.Count; Index++) {
+-    CONST TRIES_WORD *Word = &Tries.Items[Index];
+-    BOOLEAN           Ok;
+-
+-    if (!Word->Patched) {
+-      continue;
+-    }
+-    Ok = WriteWord (Word->At, TRUE, Word->Longer, Word->Built);
+-    LogPrint (
+-      Log, "sdcc: ACMD41 tries back to 200 @0x%llx: %s", (UINT64)Word->At,
+-      Ok ? "done" : "REFUSED"
+-    );
+-  }
+ #ifdef OABL_SD_DIAGNOSTICS
+   if (Sites.Count > 0) {
+     SdSlotReport (Sites.Items[0], "after", Log);
+@@ -1499,13 +1490,55 @@ QuirksConnectAll (
+   QuirksFatCache (Chip, Log);
+ }
+ 
++// SdccDxe's mDetectSdCard callback is a no-op if a previous SD card left
++// SdccDevice.ClientHandle non-NULL. Calling ReadBlocks with BufferSize=0
++// invokes SdccDxe's sdcc_handle_is_mem_present (CMD13) check: if the card
++// was removed or swapped, SdccReadBlocks closes the stale ClientHandle and
++// clears MediaPresent so the subsequent QuirksSignalSdDetect re-opens the
++// slot with the new card.
++STATIC VOID
++SdccRefreshRemovableSlots (VOID)
++{
++  EFI_HANDLE *Handles = NULL;
++  UINTN       Count   = 0;
++  UINT8       Dummy   = 0;
++
++  if (EFI_ERROR (gBS->LocateHandleBuffer (
++        ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles
++      ))) {
++    return;
++  }
++  for (UINTN Index = 0; Index < Count; Index++) {
++    EFI_BLOCK_IO_PROTOCOL *Bio = NULL;
++
++    if (EFI_ERROR (gBS->HandleProtocol (
++          Handles[Index], &gEfiBlockIoProtocolGuid, (VOID **)&Bio
++        )) ||
++        !Bio || !Bio->Media || !Bio->Media->RemovableMedia ||
++        Bio->Media->LogicalPartition || !Bio->Media->MediaPresent ||
++        !Bio->ReadBlocks) {
++      continue;
++    }
++    Bio->ReadBlocks (Bio, Bio->Media->MediaId, 0, 0, &Dummy);
++  }
++  if (Handles) {
++    gBS->FreePool (Handles);
++  }
++}
++
+ VOID
+ QuirksPrepareStorage (
+   IN UINT32   Chip,
+   IN LOG_SINK Log
+ )
+ {
++  SdccRefreshRemovableSlots ();
+   QuirksSignalSdDetect ();
++#ifdef OABL_SD_DIAGNOSTICS
++  if (mSdccSite != 0) {
++    SdSlotReport (mSdccSite, "prepare", Log);
++  }
++#endif
+   QuirksConnectAll (Chip, Log);
+ }
+ 
 diff --git a/Efi/Variables.c b/Efi/Variables.c
-index e83fbcc..02a1e7c 100644
+index e83fbcc..ffa6a97 100644
 --- a/Efi/Variables.c
 +++ b/Efi/Variables.c
 @@ -303,13 +303,11 @@ VariablesMoveOutOfDevinfo (IN LOG_SINK Log)
@@ -1155,7 +2761,7 @@ index e83fbcc..02a1e7c 100644
    if (!Fits) {
      Status = EFI_OUT_OF_RESOURCES;
    } else if (!QcomWriteDeviceState (Raw.Data, Raw.Len, &Status)) {
-@@ -385,15 +389,12 @@ VariablesRestoreFromDevinfo (IN LOG_SINK Log)
+@@ -385,37 +389,37 @@ VariablesRestoreFromDevinfo (IN LOG_SINK Log)
    SETTINGS_VAR Vars[SETTINGS_STORE_VARS];
    OABL_BUFFER  Raw;
    DEVINFO      Parsed;
@@ -1173,82 +2779,145 @@ index e83fbcc..02a1e7c 100644
      );
      return;
    }
-@@ -401,10 +402,6 @@ VariablesRestoreFromDevinfo (IN LOG_SINK Log)
+   if (!DevInfoParse (Raw.Data, Raw.Len, &Parsed)) {
      goto Done;
    }
-   if (!SettingsStoreUnpack (DevinfoValueOf, &Parsed, Vars)) {
+-  if (!SettingsStoreUnpack (DevinfoValueOf, &Parsed, Vars)) {
 -    LogPrint (
 -      Log,
 -      "settings: no variable services: the settings will be kept in devinfo"
 -    );
-     goto Done;
+-    goto Done;
++  if (SettingsStoreUnpack (DevinfoValueOf, &Parsed, Vars)) {
++    for (UINTN Index = 0; Index < SETTINGS_STORE_VARS; Index++) {
++      if (VariablesPut (Vars[Index].Name, Vars[Index].Value, Vars[Index].Len) ==
++            EFI_SUCCESS &&
++          Vars[Index].Len) {
++        Set++;
++      }
++    }
    }
-   for (UINTN Index = 0; Index < SETTINGS_STORE_VARS; Index++) {
-@@ -414,8 +411,14 @@ VariablesRestoreFromDevinfo (IN LOG_SINK Log)
-       Set++;
-     }
-   }
+-  for (UINTN Index = 0; Index < SETTINGS_STORE_VARS; Index++) {
+-    if (VariablesPut (Vars[Index].Name, Vars[Index].Value, Vars[Index].Len) ==
+-          EFI_SUCCESS &&
+-        Vars[Index].Len) {
 +  if (DevInfoValue (&Parsed, "BootMode", &LegacyBm) && LegacyBm.Len >= 1 &&
 +      LegacyBm.Ptr[0] <= 1) {
 +    UINT8 Bm = LegacyBm.Ptr[0];
-+    VariablesPut (SETTINGS_KEY_BOOT_MODE, &Bm, 1);
++    if (VariablesPut (SETTINGS_KEY_BOOT_MODE, &Bm, 1) == EFI_SUCCESS) {
+       Set++;
+     }
 +    (VOID)VariablesPersistToDevinfo ();
-+  }
+   }
    LogPrint (
 -    Log, "settings: no variable services: %llu setting(s) from devinfo", Set
 +    Log, "settings: %llu setting(s) synced from devinfo", Set
    );
  Done:
    BufferFree (&Raw);
+diff --git a/Makefile b/Makefile
+index 61d854d..989c9b3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -99,6 +99,8 @@ $(MICROUI_OBJ): $(MICROUI)/src/microui.c
+ 	@mkdir -p $(@D)
+ 	@$(CC) $(BASE_FLAGS) -w -c $< -o $@
+ 
++$(OBJ)/$(VARIANT)/View/%.o $(OBJ)/$(VARIANT)/Gfx/%.o: OWN_FLAGS += -O2
++
+ $(OBJ)/$(VARIANT)/%.o: %.c
+ 	@mkdir -p $(@D)
+ 	$(CC) $(OWN_FLAGS) -c $< -o $@
 diff --git a/Menu/BootSplash.c b/Menu/BootSplash.c
-index fec77a9..e266b1e 100644
+index fec77a9..44834ef 100644
 --- a/Menu/BootSplash.c
 +++ b/Menu/BootSplash.c
-@@ -23,6 +23,11 @@
+@@ -22,6 +22,12 @@
+ #include "Efi/Display.h"
  #include "Efi/Files.h"
  #include "Efi/Qcom.h"
- 
-+#if __has_include("Menu/HolodorSplashArt.h")
-+#include "Menu/HolodorSplashArt.h"
-+#define HAVE_HOLODOR_SPLASH_ART 1
-+#endif
++#include "Efi/Quirks.h"
 +
++#if __has_include("Menu/OpenAblSplashArt.h")
++#include "Menu/OpenAblSplashArt.h"
++#define HAVE_OPENABL_SPLASH_ART 1
++#endif
+ 
  extern CONST UINT8 gOablAssetFont[];
  extern CONST UINTN gOablAssetFontSize;
- 
-@@ -444,6 +449,43 @@ MenuBootSplash (
+@@ -384,18 +390,29 @@ MenuBootSplash (
+     return;
+   }
+   DisplaySize (&Splash.Display, &PanelW, &PanelH);
+-  // Rotate as the menu would: the model's rotation or the tall panel
+-  // default, plus the firmware's own rotation.
+-  if (Ctx->ModelRotation == ROTATION_NONE && PanelH > PanelW) {
+-    PanelRotation = 270;
+-  } else if (Ctx->Rotation == ROTATION_AUTO) {
+-    PanelRotation =
+-      (Ctx->ModelRotation == ROTATION_NONE ? 0 : Ctx->ModelRotation) % 360;
++  // Rotate as the menu would: an explicit user rotation wins, otherwise use
++  // the model's rotation or the tall panel default plus the firmware's own
++  // rotation.
++  if (Ctx->Rotation != ROTATION_AUTO) {
++    Splash.Degrees = Ctx->Rotation % 360;
+   } else {
+-    PanelRotation = Ctx->Rotation % 360;
++    QcomFirmwarePanelRotation (PanelW, PanelH, &FirmwareRotation);
++    if (Ctx->ModelRotation == ROTATION_NONE && PanelH > PanelW) {
++      UINT32 ChipId = QuirksChipId ();
++      PanelRotation = (ChipId == 706 || ChipId == 639 || ChipId == 618 ||
++                       ChipId == 356 || PanelH < 1600)
++                        ? 90
++                        : 270;
++    } else {
++      PanelRotation =
++        (Ctx->ModelRotation == ROTATION_NONE ? 0 : Ctx->ModelRotation) % 360;
++      if (QuirksChipId () == 356 && PanelH >= 1600 && FirmwareRotation == 0 &&
++          PanelRotation != 0) {
++        PanelRotation = (UINT16)((360 - PanelRotation) % 360);
++      }
++    }
++    Splash.Degrees = (UINT16)((PanelRotation + FirmwareRotation) % 360);
+   }
+-  QcomFirmwarePanelRotation (PanelW, PanelH, &FirmwareRotation);
+-  Splash.Degrees = (UINT16)((PanelRotation + FirmwareRotation) % 360);
+   LogicalSize (
+     (UINT32)PanelW, (UINT32)PanelH, Splash.Degrees, &LogicalW, &LogicalH
+   );
+@@ -444,6 +461,43 @@ MenuBootSplash (
    FillRect (
      &Splash.Canvas, 0, 0, Splash.Canvas.W, Splash.Canvas.H, 0x000000, 255
    );
-+#ifdef HAVE_HOLODOR_SPLASH_ART
++#ifdef HAVE_OPENABL_SPLASH_ART
 +  {
-+    INT32 ScaleX = Splash.Canvas.W / HolodorSplash_W;
-+    INT32 ScaleY = Splash.Canvas.H / HolodorSplash_H;
++    INT32 ScaleX = (Splash.Canvas.W * 3 / 5) / OpenAblSplash_W;
++    INT32 ScaleY = (Splash.Canvas.H * 3 / 5) / OpenAblSplash_H;
 +    INT32 Scale  = ScaleX < ScaleY ? ScaleX : ScaleY;
 +    INT32 X0, Y0, X = 0, Y = 0;
 +    if (Scale < 1) {
 +      Scale = 1;
 +    }
-+    X0 = (Splash.Canvas.W - HolodorSplash_W * Scale) / 2;
-+    Y0 = (Splash.Canvas.H - HolodorSplash_H * Scale) / 2;
-+    for (UINTN Off = 0; Off + 1 < HolodorSplash_RLE_SIZE; Off += 2) {
-+      UINT32 Rem = gHolodorSplashRle[Off];
-+      UINT32 Argb = gHolodorSplashPalette[gHolodorSplashRle[Off + 1]];
++    X0 = (Splash.Canvas.W - OpenAblSplash_W * Scale) / 2;
++    Y0 = (Splash.Canvas.H - OpenAblSplash_H * Scale) / 2;
++    for (UINTN Off = 0; Off + 1 < OpenAblSplash_RLE_SIZE; Off += 2) {
++      UINT32 Rem = gOpenAblSplashRle[Off];
++      UINT32 Argb = gOpenAblSplashPalette[gOpenAblSplashRle[Off + 1]];
 +      UINT32 Rgb  = Argb & 0xFFFFFFU;
 +      UINT8  Alpha = (UINT8)(Argb >> 24);
-+      while (Rem > 0 && Y < HolodorSplash_H) {
-+        UINT32 Span = (UINT32)(HolodorSplash_W - X);
++      while (Rem > 0 && Y < OpenAblSplash_H) {
++        UINT32 Span = (UINT32)(OpenAblSplash_W - X);
 +        if (Span > Rem) {
 +          Span = Rem;
 +        }
-+        if (Alpha >= 128 && Rgb != 0x000000U) {
++        if (Alpha >= 128) {
 +          FillRect (
 +            &Splash.Canvas, X0 + X * Scale, Y0 + Y * Scale,
 +            (INT32)Span * Scale, Scale, Rgb, 255
 +          );
 +        }
 +        X += (INT32)Span;
-+        if (X >= HolodorSplash_W) {
++        if (X >= OpenAblSplash_W) {
 +          X = 0;
 +          Y++;
 +        }
@@ -1260,53 +2929,130 @@ index fec77a9..e266b1e 100644
    if (FontLoad (gOablAssetFont, gOablAssetFontSize)) {
      // Capitals 8.5% of the screen tall, at least 24 pixels, and no wider
      // than 60% of the screen.
-@@ -456,26 +498,27 @@ MenuBootSplash (
-       CapH = 24.0f;
-     }
-     Em = CapH / FontCapHeight (1.0f);
--    W  = TextAdvance (Em, FONT_WEIGHT_MEDIUM, "OpenABL");
-+    W  = TextAdvance (Em, FONT_WEIGHT_MEDIUM, "Holodor");
-     if (W > (float)LogicalW * 0.6f) {
-       Em *= (float)LogicalW * 0.6f / W;
-       CapH = FontCapHeight (Em);
--      W    = TextAdvance (Em, FONT_WEIGHT_MEDIUM, "OpenABL");
-+      W    = TextAdvance (Em, FONT_WEIGHT_MEDIUM, "Holodor");
-     }
--    OpenW = TextAdvance (Em, FONT_WEIGHT_MEDIUM, "Open");
-+    OpenW = TextAdvance (Em, FONT_WEIGHT_MEDIUM, "Holo");
-     X     = ((float)LogicalW - W) / 2.0f;
-     DrawText (
-       &Splash.Canvas, X, ((float)LogicalH + CapH) / 2.0f, Em,
--      FONT_WEIGHT_MEDIUM, "Open", 0xFFFFFF
-+      FONT_WEIGHT_MEDIUM, "Holo", 0xFFFFFF
-     );
-     DrawText (
-       &Splash.Canvas, X + OpenW, ((float)LogicalH + CapH) / 2.0f, Em,
--      FONT_WEIGHT_MEDIUM, "ABL", 0xFF5555
-+      FONT_WEIGHT_MEDIUM, "dor", 0xFF5555
+@@ -473,6 +527,7 @@ MenuBootSplash (
+       FONT_WEIGHT_MEDIUM, "ABL", 0xFF5555
      );
    }
 +#endif
    ShowFrame (&Splash);
    MenuLog (
--    "splash: the OpenABL wordmark drawn over the firmware's on the panel (%s)",
-+    "splash: the Holodor wordmark drawn over the firmware's on the panel (%s)",
-     Size
-   );
-   SplashFree (&Splash);
+     "splash: the OpenABL wordmark drawn over the firmware's on the panel (%s)",
 diff --git a/Menu/Main.c b/Menu/Main.c
-index 7e6db58..1c348bd 100644
+index 7e6db58..8ac1b41 100644
 --- a/Menu/Main.c
 +++ b/Menu/Main.c
-@@ -42,6 +42,7 @@ MENU_HOST gMenuHost;
+@@ -25,6 +25,7 @@
+ #include "Efi/DisplayHandover.h"
+ #include "Efi/Handover.h"
+ #include "Efi/Input.h"
++#include "Efi/Models.h"
+ #include "Efi/Qcom.h"
+ #include "Efi/Quirks.h"
+ #include "Efi/Variables.h"
+@@ -42,6 +43,31 @@ MENU_HOST gMenuHost;
  BOOLEAN   gMenuHostSet;
  BOOLEAN   gFastbootUp;
  BOOLEAN   gUsbLive;
 +BOOLEAN   gEarlyFastboot;
++
++#define SPLASH_MIN_HOLD_MS 2000ULL
++STATIC UINT64 gSplashShownMs;
++
++STATIC VOID
++HoldSplashMinimum (VOID)
++{
++  UINT64 Now;
++  UINT64 Elapsed;
++
++  if (!gSplashShownMs) {
++    return;
++  }
++  Now = ClockNowMs ();
++  if (Now > gSplashShownMs) {
++    Elapsed = Now - gSplashShownMs;
++  } else {
++    Elapsed = 0;
++  }
++  if (Elapsed < SPLASH_MIN_HOLD_MS) {
++    gBS->Stall ((UINTN)(SPLASH_MIN_HOLD_MS - Elapsed) * 1000ULL);
++  }
++  gSplashShownMs = 0;
++}
  
  VOID
  MenuLog (
-@@ -610,6 +611,7 @@ HoldLogUntilKey (IN CONST MENU_HOST_STATE *State)
+@@ -118,6 +144,9 @@ BootContextOf (
+   MenuLoadPrefs (
+     Settings.Model, &Ctx->Rotation, &Ctx->ModelRotation, &Settings.Language
+   );
++  if (Ctx->ModelRotation == ROTATION_NONE) {
++    Ctx->ModelRotation = MenuInferModelRotation (Ctx);
++  }
+   AsciiStrCopy (Ctx->Version, sizeof (Ctx->Version), MENU_VERSION);
+   if (State.Version[0]) {
+     CHAR8 *Version = MenuHostText (State.Version, sizeof (State.Version));
+@@ -164,6 +193,10 @@ HandoverBefore (
+     .Version       = Ctx->Version,
+   };
+ 
++#ifdef OABL_CARD_LOGO
++  MenuAnimFinish ();
++#endif
++  HoldSplashMinimum ();
+   HandoverPrepare (&Prepare, gMenuEfiLog);
+ }
+ 
+@@ -283,6 +316,35 @@ StandardBoot (
+     MenuLog ("plan %llu: %s", (UINT64)Index, Description ? Description : "");
+     FreePool (Description);
+   }
++  if (Booter.Plan.Items[0].Kind == BOOT_MANAGER_TARGET_ENTRY) {
++    CONST BOOT_ENTRIES_VOLUME *V =
++      &Booter.Volumes.Items[Booter.Plan.Items[0].Volume];
++    CONST BOOT_ENTRY *Entry = &V->Entries.Items[Booter.Plan.Items[0].Entry];
++
++    if (Entry->Action.Kind == BOOT_ENTRY_ACTION_LINUX && Entry->Action.Kernel) {
++      if (!Entry->Action.Devicetree && !Entry->Action.FdtDir &&
++          !Ctx->Model[0]) {
++        MenuLog (
++          "plan 0 (%s) has no devicetree and no device model is set",
++          Entry->Title ? Entry->Title : Entry->Id
++        );
++        BooterFree (&Booter);
++        return EFI_NOT_FOUND;
++      }
++      for (UINTN Index = 0;
++           Index < sizeof (gModelsBootImages) / sizeof (*gModelsBootImages);
++           Index++) {
++        if (AsciiStrEq (Entry->Action.Kernel, gModelsBootImages[Index])) {
++          MenuLog (
++            "plan 0 (%s) uses boot image %s; delegating to boot image loader",
++            Entry->Title ? Entry->Title : Entry->Id, Entry->Action.Kernel
++          );
++          BooterFree (&Booter);
++          return EFI_NOT_FOUND;
++        }
++      }
++    }
++  }
+   switch (BooterBoot (&Booter, &BootHost, FALSE, 0, &Why)) {
+   case BOOT_FAILURE_OK:
+     MenuLog ("the booted image returned");
+@@ -426,10 +488,10 @@ BootWithImage (
+     return EFI_NOT_READY;
+   }
+   Files = FilesHost (&Ctx);
+-  // Draw our splash only with "Custom boot logo" on. Otherwise the
+-  // manufacturer's logo stays up.
+-  if (MenuVarIs (SETTINGS_KEY_CUSTOM_LOGO, 1)) {
++  // Draw our splash unless "Custom boot logo" was explicitly turned off.
++  if (!MenuVarIs (SETTINGS_KEY_CUSTOM_LOGO, 0)) {
+     MenuBootSplash (Host, &Ctx);
++    gSplashShownMs = ClockNowMs ();
+   } else {
+     MenuLog ("splash: the manufacturer's logo kept (Custom boot logo is off)");
+   }
+@@ -610,6 +672,7 @@ HoldLogUntilKey (IN CONST MENU_HOST_STATE *State)
      Count = Events.Count;
      VecFree (&Events);
      if (Count) {
@@ -1314,7 +3060,15 @@ index 7e6db58..1c348bd 100644
        return;
      }
      gBS->Stall (10000);
-@@ -790,7 +792,8 @@ RunBoot (
+@@ -641,6 +704,7 @@ LinuxBoot (
+     Result = Status == EFI_SUCCESS ? MENU_START_RESULT_RETURNED
+                                    : MENU_START_RESULT_NOTHING;
+   } else {
++    HoldSplashMinimum ();
+     Result = BootImageStart (Host, &Image, Model, gMenuEfiLog, &Refused) ==
+                  BOOT_IMAGE_NOT_STARTED_NO_MODEL
+                ? MENU_START_RESULT_NO_MODEL
+@@ -790,7 +854,8 @@ RunBoot (
    if (ModelListRequested (State)) {
      return ModelListAfterRestart (Host);
    }
@@ -1324,39 +3078,20 @@ index 7e6db58..1c348bd 100644
      MenuLog ("fastboot was asked for");
      return FastbootPath (Host, MENU_START_RESULT_NONE);
    }
-@@ -887,9 +890,14 @@ Early (IN CONST MENU_HOST *Host)
+@@ -887,7 +952,10 @@ Early (IN CONST MENU_HOST *Host)
      AblConsoleShow ();
    }
    BufferFree (&Mode);
 -  Chip    = QuirksChipId ();
--  Patched = QuirksSdccUhs (Chip, gMenuEfiLog);
--  MenuLog ("early: %u SdccDxe site(s) patched", Patched);
 +  Chip = QuirksChipId ();
 +  if (InputVolumeDownHeld ()) {
 +    gEarlyFastboot = TRUE;
-+    MenuLog ("early: Volume Down held, skipping SDCC quirks for Fastboot");
-+  } else {
-+    Patched = QuirksSdccUhs (Chip, gMenuEfiLog);
-+    MenuLog ("early: %u SdccDxe site(s) patched", Patched);
 +  }
+   Patched = QuirksSdccUhs (Chip, gMenuEfiLog);
+   MenuLog ("early: %u SdccDxe site(s) patched", Patched);
    if (!Resident ()) {
-     MenuLog (
-       "built as an application, so it can't stay loaded: no storage protocol"
-@@ -910,8 +918,10 @@ Early (IN CONST MENU_HOST *Host)
-       );
-     }
-   }
--  // Run XBL's SD card detection once more as the ABL goes on.
--  QuirksSignalSdDetect ();
-+  if (!gEarlyFastboot) {
-+    // Run XBL's SD card detection once more as the ABL goes on.
-+    QuirksSignalSdDetect ();
-+  }
-   return Status;
- }
- 
 diff --git a/Menu/Menu.c b/Menu/Menu.c
-index c721f67..d74d76c 100644
+index c721f67..ec3bb8c 100644
 --- a/Menu/Menu.c
 +++ b/Menu/Menu.c
 @@ -550,6 +550,8 @@ UsbLive (IN CONST MENU_STATE *M)
@@ -1379,24 +3114,278 @@ index c721f67..d74d76c 100644
    MenuLog ("action %s", MenuHostActionName (Action));
    Status = MenuHostAction (&M->Host, Action);
    MenuLog ("%s -> %s", MenuHostActionName (Action), MENU_STATUS (Status));
-@@ -1131,7 +1137,7 @@ DeviceInfo (
+@@ -666,10 +672,88 @@ RotationOfModel (IN CONST SCANNED_MODEL *Model OPTIONAL)
+   return Model && Model->HasRotation ? Model->Rotation : ROTATION_NONE;
+ }
+ 
+-// Looks up the selected model's panel rotation the first time the menu runs
+-// with it, so Auto is right from the first screen. The portrait panel guess
+-// suits only some devices. The result is saved even when the devicetree has
+-// none, so this only repeats if the scan failed (USB boot source).
++STATIC UINT16
++CommonRotationOfModels (IN CONST SCANNED_MODELS *Found)
++{
++  if (!Found->Count || !Found->Items[0].HasRotation) {
++    return ROTATION_NONE;
++  }
++  for (UINTN Index = 1; Index < Found->Count; Index++) {
++    if (!Found->Items[Index].HasRotation ||
++        Found->Items[Index].Rotation != Found->Items[0].Rotation) {
++      return ROTATION_NONE;
++    }
++  }
++  return Found->Items[0].Rotation;
++}
++
++UINT16
++MenuInferModelRotation (IN CONST MENU_BOOT_CONTEXT *Ctx)
++{
++  VOLUMES_HANDLE_LIST Drives = {0};
++  SCANNED_MODELS      Found  = {0};
++  UINT16              Rot    = ROTATION_NONE;
++
++  QuirksPrepareStorage (QuirksChipId (), gMenuEfiLog);
++  VolumesAllowed (
++    Ctx->Source, Ctx->CfwOnInternal, Ctx->AltVolumeBoot, &Drives
++  );
++  ModelsScan (Drives.Items, Drives.Count, gMenuEfiLog, &Found);
++  if (!Found.Count && Ctx->Source != BOOT_SOURCE_AUTO) {
++    VecFree (&Drives);
++    Drives = (VOLUMES_HANDLE_LIST){0};
++    VolumesAllowed (
++      BOOT_SOURCE_AUTO, Ctx->CfwOnInternal, Ctx->AltVolumeBoot, &Drives
++    );
++    ModelsScan (Drives.Items, Drives.Count, gMenuEfiLog, &Found);
++  }
++  if (Ctx->Model[0]) {
++    Rot = RotationOfModel (ModelNamed (&Found, Ctx->Model));
++  } else {
++    Rot = CommonRotationOfModels (&Found);
++  }
++  ModelsFree (&Found);
++  VecFree (&Drives);
++  return Rot;
++}
++
++// Configures the handheld UART gamepad from the selected model's devicetree,
++// or from the drive's devicetrees when all scanned models share the same
++// gamepad configuration.
++STATIC VOID
++ApplyModelsGamepad (
++  IN CONST SCANNED_MODELS *Found,
++  IN CONST CHAR8          *ModelName
++)
++{
++  if (ModelName[0]) {
++    CONST SCANNED_MODEL *Model = ModelNamed (Found, ModelName);
++
++    InputKeysConfigureGamepad (
++      &mKeys, Model && Model->HasGamepad ? &Model->Gamepad : NULL
++    );
++    return;
++  }
++  if (!Found->Count || !Found->Items[0].HasGamepad) {
++    InputKeysConfigureGamepad (&mKeys, NULL);
++    return;
++  }
++  for (UINTN Index = 1; Index < Found->Count; Index++) {
++    if (!Found->Items[Index].HasGamepad ||
++        CompareMem (
++          &Found->Items[Index].Gamepad, &Found->Items[0].Gamepad,
++          sizeof (DT_GAMEPAD)
++        ) != 0) {
++      InputKeysConfigureGamepad (&mKeys, NULL);
++      return;
++    }
++  }
++  InputKeysConfigureGamepad (&mKeys, &Found->Items[0].Gamepad);
++}
++
++// Scans the allowed drives to configure the handheld gamepad from the active
++// devicetree and looks up the selected model's panel rotation the first time
++// the menu runs with it, so Auto is right from the first screen.
+ STATIC VOID
+ LearnModelRotation (IN OUT MENU_STATE *M)
+ {
+@@ -677,10 +761,10 @@ LearnModelRotation (IN OUT MENU_STATE *M)
+   EFI_STATUS     Status;
+   CHAR8          Text[8];
+ 
+-  if (!M->Stored.Model[0]) {
+-    return;
+-  }
+-  {
++  // When a model is already selected, its rotation is already cached in NV,
++  // and the handheld gamepad is already configured, skip rescanning every
++  // volume (such as when cycling Boot Source).
++  if (M->Stored.Model[0] && mKeys.PadConfigured) {
+     OABL_BUFFER Owner = {0};
+     BOOLEAN     Same  = MenuVarGet (KEY_ROTATION_FOR, &Owner) &&
+                         TextEq (
+@@ -692,13 +776,43 @@ LearnModelRotation (IN OUT MENU_STATE *M)
+       return;
+     }
+   }
++
+   Status = FindModels (M, FALSE, &Found);
+   if (EFI_ERROR (Status)) {
+     MenuLog (
+-      "couldn't look up the model's panel rotation: %s", MENU_STATUS (Status)
++      "couldn't look up the model's devicetree: %s", MENU_STATUS (Status)
+     );
++    if (!mKeys.PadConfigured) {
++      InputKeysConfigureGamepad (&mKeys, NULL);
++    }
++    return;
++  }
++  if (!Found.Count && M->Stored.BootSource != BOOT_SOURCE_AUTO) {
++    VOLUMES_HANDLE_LIST Drives = {0};
++
++    VolumesAllowed (BOOT_SOURCE_AUTO, M->Caps.CfwOnInternal, FALSE, &Drives);
++    ModelsScan (Drives.Items, Drives.Count, gMenuEfiLog, &Found);
++    VecFree (&Drives);
++  }
++  ApplyModelsGamepad (&Found, M->Stored.Model);
++  if (!M->Stored.Model[0]) {
++    M->Stored.ModelRotation = CommonRotationOfModels (&Found);
++    ModelsFree (&Found);
+     return;
+   }
++  {
++    OABL_BUFFER Owner = {0};
++    BOOLEAN     Same  = MenuVarGet (KEY_ROTATION_FOR, &Owner) &&
++                        TextEq (
++                          (OABL_TEXT){(CONST CHAR8 *)Owner.Data, Owner.Len},
++                          TextOf (M->Stored.Model)
++                        );
++    BufferFree (&Owner);
++    if (Same) {
++      ModelsFree (&Found);
++      return;
++    }
++  }
+   M->Stored.ModelRotation =
+     RotationOfModel (ModelNamed (&Found, M->Stored.Model));
+   MenuSavePrefs (&M->Stored);
+@@ -727,6 +841,7 @@ Scan (
+   if (EFI_ERROR (Status)) {
+     return Status;
+   }
++  ApplyModelsGamepad (&Found, M->Stored.Model);
+   Selected = M->Stored.Model[0] ? ModelNamed (&Found, M->Stored.Model) : NULL;
+   if (Selected && M->Stored.ModelRotation != RotationOfModel (Selected)) {
+     M->Stored.ModelRotation = RotationOfModel (Selected);
+@@ -831,12 +946,25 @@ FillEntries (
+     CONST BOOT_ENTRIES_VOLUME *V = &mVolumes.Items[Index];
+ 
+     for (UINTN Index2 = 0; Index2 < V->Entries.Count; Index2++) {
+-      CONST BOOT_ENTRY *Entry = &V->Entries.Items[Index2];
+-
++      CONST BOOT_ENTRY *Entry    = &V->Entries.Items[Index2];
++      BOOLEAN           IsBootIm = FALSE;
++
++      if (Entry->Action.Kind == BOOT_ENTRY_ACTION_LINUX &&
++          Entry->Action.Kernel) {
++        for (UINTN Index3 = 0;
++             Index3 < sizeof (gModelsBootImages) / sizeof (*gModelsBootImages);
++             Index3++) {
++          if (AsciiStrEq (Entry->Action.Kernel, gModelsBootImages[Index3])) {
++            IsBootIm = TRUE;
++            Image    = TRUE;
++            break;
++          }
++        }
++      }
+       AddRow (
+         Views, &Count, Index, Entry->Title ? Entry->Title : Entry->Id,
+-        EntryKind (Entry->Source), Entry->Version,
+-        BootEntryIsBad (Entry), Entry->Id
++        EntryKind (Entry->Source), Entry->Version, BootEntryIsBad (Entry),
++        IsBootIm ? MENU_PICK_BOOT_IMAGE : Entry->Id
+       );
+     }
+   }
+@@ -1026,6 +1154,7 @@ DeviceInfo (
+   UINT64                              CardSize;
+   UINTN                               PmicCount;
+ 
++  QuirksPrepareStorage (QuirksChipId (), gMenuEfiLog);
+   Push (&List, "SoC", SysInfoSoc ());
+   if (QcomChip (&Chip)) {
+     OABL_STRING Text = {0};
+@@ -1131,7 +1260,10 @@ DeviceInfo (
    );
    Push (
      &List, gStrings->InfoBootloader,
 -    SPrintAlloc ("OpenABL %s", M->AblVersion[0] ? M->AblVersion : MENU_VERSION)
-+    SPrintAlloc ("Holodor ABL %s (based on OpenABL)", M->AblVersion[0] ? M->AblVersion : MENU_VERSION)
++    SPrintAlloc (
++      "Holodor ABL %s (based on OpenABL)",
++      M->AblVersion[0] ? M->AblVersion : MENU_VERSION
++    )
    );
    {
      OABL_STRING Text     = {0};
-@@ -1538,7 +1544,6 @@ MenuRun (
+@@ -1296,7 +1428,7 @@ RunCommand (
+       // Shut down as when the ABL asks the menu to leave.
+       return TRUE;
+     }
+-    Status  = Act (M, OPENABL_MENU_ACTION_START);
++    Status = Act (M, OPENABL_MENU_ACTION_START);
+ #ifdef OABL_STANDARD_BOOT
+     // The restart didn't happen: don't leave the pick for a later Start.
+     MenuVarPut (MENU_PICK_VAR, NULL, 0);
+@@ -1313,6 +1445,10 @@ RunCommand (
+     CONST CHAR8 *Failure = Save (M, &Want);
+     AppSetSettings (&mApp, &M->Stored);
+     AppSetCaps (&mApp, &M->Caps);
++    if (!AsciiStrEq (M->Stored.Model, Was.Model) ||
++        M->Stored.BootSource != Was.BootSource) {
++      LearnModelRotation (M);
++    }
+ #ifdef OABL_STANDARD_BOOT
+     // Only these change what Start would try.
+     if (M->Stored.BootMode != Was.BootMode ||
+@@ -1404,7 +1540,7 @@ RunCommand (
+     // Android is next picked. The boot source stays: an SD card may still
+     // hold Linux.
+     Want.BootMode = BOOT_MODE_ANDROID;
+-    Android = !Save (M, &Want) && M->Stored.BootMode == BOOT_MODE_ANDROID;
++    Android       = !Save (M, &Want) && M->Stored.BootMode == BOOT_MODE_ANDROID;
+     AppSetSettings (&mApp, &M->Stored);
+     AppSetCaps (&mApp, &M->Caps);
+     AppSetCfwParts (&mApp, NULL, 0);
+@@ -1496,7 +1632,6 @@ NowMs (VOID)
+   return (UINT32)ClockNowMs ();
+ }
+ 
+-// Commands waiting to run, oldest first.
+ typedef struct _PENDING_COMMANDS {
+   COMMAND Items[8];
+   UINTN   Count;
+@@ -1528,6 +1663,10 @@ NextPending (IN OUT PENDING_COMMANDS *Pending)
+   return Command;
+ }
+ 
++// Coalesce rapid setting cycles before flushing NV variables and rescanning
++// drives, so cycling Boot Source stays responsive and never stalls UART input.
++#define SETTINGS_SAVE_DEBOUNCE_MS 1200ULL
++
+ MENU_END
+ MenuRun (
+   IN CONST MENU_HOST *Host,
+@@ -1538,8 +1677,9 @@ MenuRun (
    STATIC MENU_STATE M;
    STATIC CHAR8      Version[64];
    DEVICE_INFO       Info;
 -  INPUT_KEYS        Keys    = InputKeysNew ();
-   PENDING_COMMANDS  Pending = {0};
+-  PENDING_COMMANDS  Pending = {0};
++  PENDING_COMMANDS  Pending     = {0};
++  BOOLEAN           SavePending = FALSE;
++  UINT64            SaveAt      = 0;
    PANEL             Panel;
    SCHEME            Scheme;
-@@ -1549,6 +1554,7 @@ MenuRun (
+   QCOM_CHIP         Chip;
+@@ -1549,6 +1689,7 @@ MenuRun (
    UINTN             PanelW;
    UINTN             PanelH;
  
@@ -1404,25 +3393,69 @@ index c721f67..d74d76c 100644
    Status = MenuNew (&M, Host, StartModels, CameBack, &Info);
    if (EFI_ERROR (Status)) {
      MenuLog ("reading the ABL's state failed: %s", MENU_STATUS (Status));
-@@ -1633,7 +1639,7 @@ MenuRun (
+@@ -1633,21 +1774,31 @@ MenuRun (
    gST->ConOut->ClearScreen (gST->ConOut);
    gST->ConOut->EnableCursor (gST->ConOut, FALSE);
    // Ignore a key still held from opening the menu.
 -  InputKeysHeldAtStart (&Keys);
 +  InputKeysHeldAtStart (&mKeys);
    ViewRotate (Rotation);
-   mApp.Dirty = TRUE;
+-  mApp.Dirty = TRUE;
++  ViewSync (&mApp);
++  ViewRun ();
++  mApp.Dirty = FALSE;
  
-@@ -1643,7 +1649,7 @@ MenuRun (
+   for (;;) {
+     UINT64       Now = ClockNowMs ();
+     UINT64       Until;
      INPUT_EVENTS Events = {0};
++    BOOLEAN      HadInput;
      UINT16       Want;
  
 -    InputKeysPoll (&Keys, Now, &Events);
 +    InputKeysPoll (&mKeys, Now, &Events);
++    HadInput = Events.Count > 0;
      // Once an uninstall waits to restart into recovery, keys and timers do
      // nothing, so its settings can't be changed back before the wipe.
      for (UINTN Index = 0; Index < Events.Count && !M.RestartAt; Index++) {
-@@ -1678,6 +1684,7 @@ MenuRun (
+-      Pend (&Pending, AppInput (&mApp, Events.Items[Index]));
++      COMMAND Cmd = AppInput (&mApp, Events.Items[Index]);
++      if (Cmd.Kind == COMMAND_SAVE_SETTINGS && mApp.Screen == SCREEN_MENU) {
++        SavePending = TRUE;
++        SaveAt      = ClockNowMs () + SETTINGS_SAVE_DEBOUNCE_MS;
++      } else {
++        Pend (&Pending, Cmd);
++      }
+     }
+     VecFree (&Events);
+     {
+@@ -1665,8 +1816,10 @@ MenuRun (
+     }
+     if (mApp.Dirty) {
+       ViewSync (&mApp);
++      ViewRun ();
++    } else {
++      ViewRun ();
+     }
+-    ViewRun ();
+     if (M.RestartAt && ClockNowMs () >= M.RestartAt) {
+       MenuLog ("restarting into recovery");
+       MenuFlush ();
+@@ -1674,10 +1827,21 @@ MenuRun (
+       // The ABL reads misc's boot-recovery on any restart.
+       gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+     }
++    // Flush debounced settings once cycling settles, or immediately before any
++    // other command or screen transition runs.
++    if (SavePending &&
++        (Pending.Count || mApp.Screen != SCREEN_MENU ||
++         ClockNowMs () >= SaveAt)) {
++      SavePending = FALSE;
++      ViewSettle ();
++      RunCommand (&M, (COMMAND){.Kind = COMMAND_SAVE_SETTINGS});
++      continue;
++    }
+     // Commands run after the frame is on screen.
      if (Pending.Count) {
        ViewSettle ();
        if (RunCommand (&M, NextPending (&Pending))) {
@@ -1430,14 +3463,126 @@ index c721f67..d74d76c 100644
          ViewDone ();
          return (MENU_END){MENU_END_START_HERE, EFI_ABORTED};
        }
-@@ -1690,6 +1697,7 @@ MenuRun (
+@@ -1685,11 +1849,16 @@ MenuRun (
+     }
+     // Give idle time to fastboot. The ABL serves one USB event per poll,
+     // and a download needs polls back to back.
+-    Until = ClockNowMs () + 8;
++    Until = HadInput ? 0 : ClockNowMs () + 2;
+     for (;;) {
        Status = MenuHostPoll (&M.Host);
        if (Status != EFI_SUCCESS) {
++        if (SavePending) {
++          SavePending = FALSE;
++          RunCommand (&M, (COMMAND){.Kind = COMMAND_SAVE_SETTINGS});
++        }
          MenuLog ("the ABL asked to leave (%s)", MENU_STATUS (Status));
 +        InputKeysClose (&mKeys);
          ViewDone ();
          return (MENU_END){MENU_END_LEFT, Status};
        }
+diff --git a/Menu/Menu.h b/Menu/Menu.h
+index 1b24a1a..2cc0a7e 100644
+--- a/Menu/Menu.h
++++ b/Menu/Menu.h
+@@ -180,6 +180,11 @@ MenuBootVolumes (
+   OUT UINTN                  *Count
+ );
+ 
++// Infers the panel rotation from the allowed drives' devicetrees when no
++// cached ModelRotation is stored yet.
++UINT16
++MenuInferModelRotation (IN CONST MENU_BOOT_CONTEXT *Ctx);
++
+ // Draws the boot splash over the firmware's logo.
+ VOID
+ MenuBootSplash (
+diff --git a/Menu/OpenAblSplashArt.h b/Menu/OpenAblSplashArt.h
+new file mode 100644
+index 0000000..336500d
+--- /dev/null
++++ b/Menu/OpenAblSplashArt.h
+@@ -0,0 +1,80 @@
++/* Auto-generated by scripts/import-ssalmon-art.py from openabl-wordmark.png */
++#pragma once
++
++#define OpenAblSplash_W 70
++#define OpenAblSplash_H 20
++#define OpenAblSplash_PALETTE_COUNT 18
++#define OpenAblSplash_RLE_SIZE 1050
++
++STATIC CONST UINT32 gOpenAblSplashPalette[18] = {
++  0x00000000U, 0xFFD4D697U, 0xFFDF7126U, 0xFFDAAF66U, 0xFFF1AB34U, 0xFFFFD034U, 0xFFAE5A36U, 0xE2F3AC2EU, 0xFF000000U, 0xFF4A043AU, 0xFF7F4916U, 0xFF2F0024U, 0xFFD95763U, 0xFF903049U, 0xFFD46C96U, 0xFFA64A77U, 0xFFA14771U, 0xE2A04573U
++};
++
++STATIC CONST UINT8 gOpenAblSplashRle[1050] = {
++  0x02, 0x00, 0x08, 0x01, 0x1F, 0x00, 0x1B, 0x01, 0x03, 0x00, 0x02, 0x01, 0x06, 0x02, 0x02, 0x01,
++  0x1D, 0x00, 0x02, 0x01, 0x05, 0x02, 0x03, 0x03, 0x09, 0x02, 0x01, 0x03, 0x07, 0x02, 0x01, 0x01,
++  0x02, 0x00, 0x02, 0x01, 0x02, 0x02, 0x01, 0x04, 0x02, 0x05, 0x01, 0x04, 0x02, 0x02, 0x02, 0x01,
++  0x1C, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01, 0x04, 0x03, 0x05, 0x01, 0x04, 0x01, 0x02, 0x02, 0x03,
++  0x01, 0x02, 0x01, 0x04, 0x05, 0x05, 0x01, 0x04, 0x02, 0x02, 0x01, 0x06, 0x01, 0x04, 0x03, 0x05,
++  0x01, 0x04, 0x01, 0x06, 0x01, 0x01, 0x02, 0x00, 0x01, 0x01, 0x02, 0x02, 0x06, 0x05, 0x02, 0x02,
++  0x1E, 0x01, 0x01, 0x02, 0x05, 0x05, 0x01, 0x02, 0x02, 0x03, 0x02, 0x06, 0x02, 0x05, 0x02, 0x02,
++  0x02, 0x05, 0x01, 0x04, 0x01, 0x02, 0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x02, 0x01,
++  0x02, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01, 0x04, 0x01, 0x05, 0x01, 0x04, 0x02, 0x02, 0x01, 0x04,
++  0x01, 0x05, 0x01, 0x07, 0x09, 0x02, 0x02, 0x03, 0x06, 0x02, 0x02, 0x03, 0x03, 0x02, 0x01, 0x06,
++  0x04, 0x02, 0x03, 0x03, 0x01, 0x02, 0x01, 0x04, 0x02, 0x05, 0x01, 0x02, 0x02, 0x05, 0x01, 0x04,
++  0x01, 0x02, 0x02, 0x03, 0x01, 0x06, 0x02, 0x05, 0x02, 0x08, 0x01, 0x06, 0x02, 0x05, 0x01, 0x06,
++  0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x01, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x02,
++  0x02, 0x05, 0x01, 0x06, 0x02, 0x08, 0x01, 0x06, 0x02, 0x05, 0x02, 0x02, 0x05, 0x05, 0x01, 0x04,
++  0x03, 0x02, 0x01, 0x04, 0x04, 0x05, 0x01, 0x04, 0x01, 0x02, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06,
++  0x01, 0x04, 0x01, 0x05, 0x01, 0x04, 0x02, 0x02, 0x02, 0x03, 0x01, 0x02, 0x02, 0x05, 0x01, 0x04,
++  0x01, 0x08, 0x01, 0x04, 0x02, 0x05, 0x01, 0x02, 0x02, 0x03, 0x01, 0x06, 0x02, 0x05, 0x02, 0x08,
++  0x01, 0x06, 0x02, 0x05, 0x01, 0x06, 0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x01, 0x01,
++  0x03, 0x00, 0x01, 0x01, 0x01, 0x02, 0x02, 0x05, 0x04, 0x08, 0x02, 0x05, 0x01, 0x02, 0x01, 0x06,
++  0x01, 0x04, 0x02, 0x05, 0x02, 0x02, 0x01, 0x05, 0x01, 0x04, 0x02, 0x02, 0x02, 0x05, 0x02, 0x02,
++  0x02, 0x05, 0x01, 0x02, 0x01, 0x06, 0x01, 0x04, 0x02, 0x05, 0x01, 0x02, 0x03, 0x05, 0x01, 0x04,
++  0x01, 0x06, 0x02, 0x03, 0x01, 0x02, 0x02, 0x05, 0x01, 0x06, 0x01, 0x08, 0x01, 0x06, 0x02, 0x05,
++  0x01, 0x02, 0x02, 0x03, 0x01, 0x06, 0x02, 0x05, 0x02, 0x08, 0x01, 0x06, 0x01, 0x05, 0x01, 0x04,
++  0x01, 0x06, 0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x01, 0x01, 0x03, 0x00, 0x01, 0x01,
++  0x01, 0x09, 0x02, 0x02, 0x04, 0x08, 0x02, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x05,
++  0x02, 0x08, 0x02, 0x05, 0x02, 0x06, 0x02, 0x05, 0x02, 0x08, 0x02, 0x05, 0x01, 0x02, 0x02, 0x06,
++  0x07, 0x05, 0x01, 0x06, 0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x03, 0x08, 0x02, 0x02, 0x01, 0x09,
++  0x02, 0x03, 0x01, 0x09, 0x06, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x03, 0x02, 0x01, 0x09,
++  0x01, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x09, 0x02, 0x02, 0x04, 0x08, 0x02, 0x02, 0x01, 0x09,
++  0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x02, 0x08, 0x02, 0x02, 0x02, 0x06, 0x02, 0x02, 0x02, 0x08,
++  0x02, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x01, 0x06, 0x01, 0x0A, 0x01, 0x06,
++  0x02, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x03, 0x08, 0x02, 0x02, 0x01, 0x09,
++  0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x02, 0x0A, 0x02, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09,
++  0x03, 0x02, 0x01, 0x09, 0x01, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x09, 0x02, 0x02, 0x04, 0x08,
++  0x02, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x02, 0x08, 0x02, 0x02, 0x02, 0x09,
++  0x06, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x03, 0x0B, 0x02, 0x02, 0x01, 0x09,
++  0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x03, 0x06, 0x02, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09,
++  0x02, 0x02, 0x02, 0x08, 0x01, 0x0A, 0x01, 0x02, 0x01, 0x06, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09,
++  0x03, 0x02, 0x01, 0x09, 0x05, 0x01, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x0D, 0x02, 0x08, 0x01, 0x0D,
++  0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x05, 0x0C, 0x01, 0x0D, 0x01, 0x0B, 0x01, 0x09,
++  0x05, 0x0C, 0x01, 0x0D, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x0B, 0x01, 0x03,
++  0x01, 0x0B, 0x02, 0x0C, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x07, 0x0C, 0x01, 0x09, 0x02, 0x03,
++  0x01, 0x09, 0x02, 0x0C, 0x02, 0x08, 0x01, 0x0D, 0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09,
++  0x03, 0x0C, 0x01, 0x09, 0x01, 0x01, 0x02, 0x06, 0x02, 0x01, 0x01, 0x0B, 0x01, 0x0D, 0x02, 0x0C,
++  0x02, 0x0D, 0x02, 0x0C, 0x01, 0x0D, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x04, 0x0C, 0x01, 0x0D,
++  0x01, 0x09, 0x01, 0x0B, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x0D, 0x03, 0x09, 0x01, 0x0B, 0x01, 0x03,
++  0x01, 0x09, 0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x09, 0x02, 0x03,
++  0x01, 0x09, 0x02, 0x0C, 0x03, 0x0B, 0x02, 0x0C, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x02, 0x0C,
++  0x02, 0x08, 0x01, 0x0D, 0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x03, 0x0C, 0x02, 0x09,
++  0x01, 0x0E, 0x01, 0x09, 0x02, 0x01, 0x01, 0x0B, 0x01, 0x09, 0x06, 0x0E, 0x01, 0x09, 0x01, 0x0B,
++  0x01, 0x03, 0x01, 0x09, 0x02, 0x0E, 0x01, 0x09, 0x03, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x01, 0x0D,
++  0x05, 0x0E, 0x02, 0x0B, 0x01, 0x0F, 0x02, 0x0E, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0E,
++  0x01, 0x10, 0x02, 0x0B, 0x01, 0x10, 0x02, 0x0E, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x0B, 0x02, 0x0E,
++  0x01, 0x10, 0x02, 0x0B, 0x01, 0x09, 0x06, 0x0E, 0x01, 0x10, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09,
++  0x06, 0x0E, 0x01, 0x09, 0x03, 0x01, 0x01, 0x0B, 0x01, 0x09, 0x01, 0x11, 0x02, 0x0E, 0x01, 0x11,
++  0x01, 0x09, 0x01, 0x0B, 0x02, 0x03, 0x01, 0x09, 0x02, 0x0E, 0x01, 0x09, 0x05, 0x03, 0x01, 0x09,
++  0x01, 0x0F, 0x04, 0x0E, 0x02, 0x0B, 0x03, 0x0E, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x03, 0x0E,
++  0x02, 0x0B, 0x03, 0x0E, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x0B, 0x03, 0x0E, 0x02, 0x0B, 0x01, 0x10,
++  0x05, 0x0E, 0x01, 0x10, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x01, 0x10, 0x05, 0x0E, 0x01, 0x10,
++  0x01, 0x09, 0x01, 0x01, 0x01, 0x00, 0x03, 0x01, 0x04, 0x09, 0x03, 0x01, 0x01, 0x03, 0x01, 0x09,
++  0x02, 0x0E, 0x01, 0x09, 0x06, 0x03, 0x05, 0x09, 0x02, 0x0B, 0x04, 0x09, 0x01, 0x03, 0x0A, 0x09,
++  0x01, 0x03, 0x0D, 0x09, 0x02, 0x03, 0x09, 0x09, 0x01, 0x01, 0x03, 0x00, 0x06, 0x01, 0x01, 0x00,
++  0x01, 0x01, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0E, 0x01, 0x09, 0x01, 0x0B, 0x01, 0x03, 0x34, 0x01,
++  0x0A, 0x00, 0x01, 0x01, 0x01, 0x0B, 0x01, 0x0D, 0x02, 0x0E, 0x01, 0x0D, 0x02, 0x0B, 0x01, 0x01,
++  0x3D, 0x00, 0x01, 0x01, 0x01, 0x09, 0x05, 0x0E, 0x01, 0x09, 0x01, 0x01, 0x3D, 0x00, 0x01, 0x01,
++  0x07, 0x09, 0x01, 0x01, 0x3D, 0x00, 0x09, 0x01, 0x33, 0x00,
++};
 diff --git a/README.md b/README.md
 index 6e14c42..fc4814b 100644
 --- a/README.md
@@ -1459,6 +3604,77 @@ index 6e14c42..fc4814b 100644
  A graphical boot menu and standard Linux boot for Qualcomm handhelds,
  built into Qualcomm's Android bootloader (ABL). OpenABL is Qualcomm's ABL
  with one patch and a few added files (`Abl/`). It carries the menu program
+diff --git a/Rt/Rt.c b/Rt/Rt.c
+index 9d37881..bb3860b 100644
+--- a/Rt/Rt.c
++++ b/Rt/Rt.c
+@@ -30,8 +30,16 @@ memcpy (
+ {
+   uint8_t       *D = Dst;
+   const uint8_t *S = Src;
++  if (((uintptr_t)D & 7U) == 0 && ((uintptr_t)S & 7U) == 0) {
++    while (N >= 8U) {
++      *(volatile uint64_t *)D = *(const volatile uint64_t *)S;
++      D += 8;
++      S += 8;
++      N -= 8;
++    }
++  }
+   while (N--) {
+-    *D++ = *S++;
++    *(volatile uint8_t *)D++ = *(const volatile uint8_t *)S++;
+   }
+   return Dst;
+ }
+@@ -46,12 +54,26 @@ memmove (
+   uint8_t       *D = Dst;
+   const uint8_t *S = Src;
+   if (D < S) {
++    if (((uintptr_t)D & 7U) == 0 && ((uintptr_t)S & 7U) == 0) {
++      while (N >= 8U) {
++        *(volatile uint64_t *)D = *(const volatile uint64_t *)S;
++        D += 8;
++        S += 8;
++        N -= 8;
++      }
++    }
+     while (N--) {
+-      *D++ = *S++;
++      *(volatile uint8_t *)D++ = *(const volatile uint8_t *)S++;
++    }
++  } else if (D > S) {
++    if ((((uintptr_t)D + N) & 7U) == 0 && (((uintptr_t)S + N) & 7U) == 0) {
++      while (N >= 8U) {
++        N -= 8;
++        *(volatile uint64_t *)(D + N) = *(const volatile uint64_t *)(S + N);
++      }
+     }
+-  } else {
+     while (N--) {
+-      D[N] = S[N];
++      ((volatile uint8_t *)D)[N] = ((const volatile uint8_t *)S)[N];
+     }
+   }
+   return Dst;
+@@ -65,8 +87,17 @@ memset (
+ )
+ {
+   uint8_t *D = Dst;
++  uint8_t  B = (uint8_t)C;
++  if (((uintptr_t)D & 7U) == 0 && N >= 8U) {
++    uint64_t W = (uint64_t)B * 0x0101010101010101ULL;
++    while (N >= 8U) {
++      *(volatile uint64_t *)D = W;
++      D += 8;
++      N -= 8;
++    }
++  }
+   while (N--) {
+-    *D++ = (uint8_t)C;
++    *(volatile uint8_t *)D++ = B;
+   }
+   return Dst;
+ }
 diff --git a/Scripts/abl.sh b/Scripts/abl.sh
 index 2c43f1e..89fa655 100644
 --- a/Scripts/abl.sh
@@ -1496,68 +3712,868 @@ index 2c43f1e..89fa655 100644
 +  (cd "$out_dir" && sha256sum "$out" > "$out.sha256")
    echo "SUCCESS: $out"
  }
+diff --git a/Ui/App.c b/Ui/App.c
+index 9af5934..f48bbde 100644
+--- a/Ui/App.c
++++ b/Ui/App.c
+@@ -68,15 +68,51 @@ AppInit (
+   LangSet (Settings->Language);
+ }
+ 
++// Keeps the menu viewport anchored to the same top row when dynamic rows
++// above A->Menu.Scroll (such as ITEM_ENTRIES) appear or disappear.
++STATIC VOID
++AnchorMenuScroll (
++  IN OUT APP       *A,
++  IN CONST ROW     *OldRows,
++  IN UINTN          OldCount
++)
++{
++  ROW   NewRows[MAX_ROWS];
++  UINTN NewCount;
++  ROW   Anchor;
++
++  if (A->Menu.Scroll == 0 || A->Menu.Scroll >= OldCount) {
++    return;
++  }
++  Anchor   = OldRows[A->Menu.Scroll];
++  NewCount = AppRows (A, NewRows);
++  for (UINTN Index = 0; Index < NewCount; Index++) {
++    if (Anchor.Header != NULL) {
++      if (NewRows[Index].Header == Anchor.Header) {
++        A->Menu.Scroll = Index;
++        return;
++      }
++    } else if (NewRows[Index].Header == NULL &&
++               NewRows[Index].Item == Anchor.Item) {
++      A->Menu.Scroll = Index;
++      return;
++    }
++  }
++}
++
+ VOID
+ AppSetSettings (
+   IN OUT APP        *A,
+   IN CONST SETTINGS *Settings
+ )
+ {
++  ROW   OldRows[MAX_ROWS];
++  UINTN OldCount = AppRows (A, OldRows);
++
+   A->Settings = *Settings;
+   A->Dirty    = TRUE;
+   LangSet (Settings->Language);
++  AnchorMenuScroll (A, OldRows, OldCount);
+ }
+ 
+ VOID
+@@ -85,8 +121,12 @@ AppSetCaps (
+   IN CONST SETTINGS_CAPS *Caps
+ )
+ {
++  ROW   OldRows[MAX_ROWS];
++  UINTN OldCount = AppRows (A, OldRows);
++
+   A->Caps  = *Caps;
+   A->Dirty = TRUE;
++  AnchorMenuScroll (A, OldRows, OldCount);
+ }
+ 
+ VOID
+@@ -144,6 +184,9 @@ AppSetEntries (
+   IN UINTN             Count
+ )
+ {
++  ROW   OldRows[MAX_ROWS];
++  UINTN OldCount = AppRows (A, OldRows);
++
+   if (Count > MAX_ENTRIES) {
+     Count = MAX_ENTRIES;
+   }
+@@ -153,21 +196,32 @@ AppSetEntries (
+   A->EntryCount = Count;
+   A->EntryList  = (LIST_STATE){0};
+   A->Dirty      = TRUE;
++  AnchorMenuScroll (A, OldRows, OldCount);
+ }
+ 
+ UINT16
+ AppDesiredRotation (IN CONST APP *A)
+ {
+   CONST SETTINGS *Settings = &A->Settings;
+-  UINT16          Panel;
++  OABL_TEXT       Soc      = TextOf (A->Info.Soc);
++  BOOLEAN         IsSm8250 =
++    TextContains (Soc, "865") || TextContains (Soc, "8250");
++  UINT16 Panel;
+ 
+   if (Settings->Rotation != ROTATION_AUTO) {
+     return SettingsEffectiveRotation (Settings);
+   }
+   if (Settings->ModelRotation == ROTATION_NONE && A->PhysicalH > A->PhysicalW) {
+-    Panel = 270;
++    Panel = (TextContains (Soc, "8 Elite") || TextContains (Soc, "8750") ||
++             IsSm8250 || A->PhysicalH < 1600)
++              ? 90
++              : 270;
+   } else {
+     Panel = SettingsEffectiveRotation (Settings);
++    if (IsSm8250 && A->PhysicalH >= 1600 && A->FirmwareRotation == 0 &&
++        Panel != 0) {
++      Panel = (UINT16)((360 - Panel) % 360);
++    }
+   }
+   return (UINT16)((Panel + A->FirmwareRotation) % 360);
+ }
+@@ -804,11 +858,12 @@ AppItemView (
+ 
+ // Input
+ 
+-// What Select does on a menu item.
++// What Select (Dir >= 0) or Left (Dir < 0) does on a menu item.
+ STATIC COMMAND
+ Activate (
+   IN OUT APP *A,
+-  IN ITEM     Item
++  IN ITEM     Item,
++  IN INTN     Dir
+ )
+ {
+   SETTINGS    *Settings    = &A->Settings;
+@@ -833,7 +888,11 @@ Activate (
+     A->ConfirmYes = FALSE;
+     return None ();
+   case ITEM_LANGUAGE:
+-    SettingsNextLanguage (Settings);
++    if (Dir < 0) {
++      SettingsPrevLanguage (Settings);
++    } else {
++      SettingsNextLanguage (Settings);
++    }
+     LangSet (Settings->Language);
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_BOOT_MODE:
+@@ -851,19 +910,31 @@ Activate (
+     Settings->AltVolumeUp = !Settings->AltVolumeUp;
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_BOOT_SOURCE:
+-    SettingsNextBootSource (Settings, &A->Caps);
++    if (Dir < 0) {
++      SettingsPrevBootSource (Settings, &A->Caps);
++    } else {
++      SettingsNextBootSource (Settings, &A->Caps);
++    }
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_CHARGING:
+     Settings->OffmodeCharging = !Settings->OffmodeCharging;
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_ROTATION:
+-    SettingsNextRotation (Settings);
++    if (Dir < 0) {
++      SettingsPrevRotation (Settings);
++    } else {
++      SettingsNextRotation (Settings);
++    }
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_CUSTOM_LOGO:
+     Settings->CustomLogo = !Settings->CustomLogo;
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_TIMEOUT:
+-    SettingsNextTimeout (Settings);
++    if (Dir < 0) {
++      SettingsPrevTimeout (Settings);
++    } else {
++      SettingsNextTimeout (Settings);
++    }
+     return Command (COMMAND_SAVE_SETTINGS, 0);
+   case ITEM_MODEL:
+     A->Screen = SCREEN_SCANNING;
+@@ -904,6 +975,8 @@ MenuInput (
+   IN INPUT    Input
+ )
+ {
++  ROW   OldRows[MAX_ROWS];
++  UINTN OldCount = AppRows (A, OldRows);
+   ITEM  Items[MAX_ROWS];
+   UINTN Count   = MenuItems (A, Items);
+   UINTN Focused = 0;
+@@ -921,10 +994,34 @@ MenuInput (
+   case INPUT_DOWN:
+     A->FocusItem = Items[(Focused + 1) % Count];
+     return None ();
++  case INPUT_LEFT:
++  case INPUT_RIGHT: {
++    ITEM      Item = Items[Focused];
++    ITEM_VIEW View;
++    AppItemView (A, Item, &View);
++    if (View.Trailing == TRAILING_CYCLE) {
++      COMMAND Cmd = Activate (A, Item, Input == INPUT_LEFT ? -1 : 1);
++      AnchorMenuScroll (A, OldRows, OldCount);
++      return Cmd;
++    }
++    // D-Pad Right may open non-destructive sub-screens (Boot entries, Device
++    // model, Device info, Log), while Start, Restart bootloader, Recovery,
++    // Boot other slot, EDL, Uninstall, and Power off require the Power button
++    // (INPUT_SELECT).
++    if (Input == INPUT_RIGHT &&
++        (Item == ITEM_ENTRIES || Item == ITEM_MODEL ||
++         Item == ITEM_DEVICE_INFO || Item == ITEM_LOG)) {
++      return Activate (A, Item, 1);
++    }
++    return None ();
++  }
+   case INPUT_BACK:
+     return None ();
+-  case INPUT_SELECT:
+-    return Activate (A, Items[Focused]);
++  case INPUT_SELECT: {
++    COMMAND Cmd = Activate (A, Items[Focused], 1);
++    AnchorMenuScroll (A, OldRows, OldCount);
++    return Cmd;
++  }
+   }
+   return None ();
+ }
+@@ -947,11 +1044,14 @@ InfoInput (
+   case INPUT_DOWN:
+     A->InfoList.Focus = (Focus + 1) % Count;
+     break;
++  case INPUT_LEFT:
+   case INPUT_BACK:
+   case INPUT_SELECT:
+     A->Screen    = SCREEN_MENU;
+     A->FocusItem = A->LinesFrom;
+     break;
++  case INPUT_RIGHT:
++    break;
+   }
+   return None ();
+ }
+@@ -980,9 +1080,11 @@ ModelsInput (
+   case INPUT_DOWN:
+     A->ModelList.Focus = (Focus + 1) % Count;
+     break;
++  case INPUT_LEFT:
+   case INPUT_BACK:
+     LeaveModels (A);
+     break;
++  case INPUT_RIGHT:
+   case INPUT_SELECT:
+     if (Focus == 0) {
+       // No model, so the OS gets the firmware's devicetree untouched.
+@@ -1034,9 +1136,15 @@ EntriesInput (
+   case INPUT_DOWN:
+     A->EntryList.Focus = (Focus + 1) % Count;
+     break;
++  case INPUT_LEFT:
+   case INPUT_BACK:
+     LeaveEntries (A);
+     break;
++  case INPUT_RIGHT:
++    if (Focus >= A->EntryCount) {
++      LeaveEntries (A);
++    }
++    break;
+   case INPUT_SELECT:
+     if (Focus < A->EntryCount) {
+       A->Screen  = SCREEN_BOOTING;
+@@ -1062,6 +1170,9 @@ ConfirmInput (
+   case INPUT_DOWN:
+     A->ConfirmYes = !A->ConfirmYes;
+     return None ();
++  case INPUT_RIGHT:
++    return None ();
++  case INPUT_LEFT:
+   case INPUT_BACK:
+     A->Screen = SCREEN_MENU;
+     return None ();
+diff --git a/Ui/Lang.c b/Ui/Lang.c
+index 0cd8c73..5209c02 100644
+--- a/Ui/Lang.c
++++ b/Ui/Lang.c
+@@ -321,15 +321,317 @@ STATIC CONST LANG_STRINGS mZhHans = {
+   .RemovableStorage    = "外置存储",
+ };
+ 
++STATIC CONST LANG_STRINGS mJa = {
++  .Language              = "言語",
++  .SectionBoot           = "起動",
++  .SectionSettings       = "設定",
++  .SectionSystem         = "システム",
++  .Start                 = "起動",
++  .StartLinux            = "Linux を起動",
++  .StartAndroid          = "Android を起動",
++  .BootEntries           = "起動エントリ",
++  .BootImage             = "ブートイメージ",
++  .DefaultFile           = "EFI ローダー",
++  .RestartBootloader     = "ブートローダーを再起動",
++  .RecoveryMode          = "リカバリモード",
++  .Edl                   = "EDL モード（緊急ダウンロード）",
++  .OtherSlot             = "別スロットから起動",
++  .BootMode              = "起動モード",
++  .AblMode               = "ABL モード",
++  .Verbose               = "詳細",
++  .Silent                = "サイレント",
++  .VolumeUp              = "起動時の音量＋ボタン",
++  .VolLinuxExternal      = "Linux（外部）",
++  .VolRecovery           = "リカバリ",
++  .BootSource            = "起動元",
++  .Auto                  = "自動",
++  .Internal              = "内部ストレージ",
++  .SdCard                = "SD カード",
++  .Charging              = "オフモード充電",
++  .On                    = "オン",
++  .Off                   = "オフ",
++  .Rotation              = "画面の回転",
++  .CustomLogo            = "カスタム起動ロゴ",
++  .RotationAuto          = "自動（{}°）",
++  .Timeout               = "メニュー待機時間",
++  .Seconds               = "{} 秒",
++  .DeviceModel           = "デバイスモデル",
++  .NotSet                = "未設定",
++  .UninstallCfw          = "Linux をアンインストール",
++  .PowerOff              = "電源オフ",
++  .ToastTargetExited     = "起動ターゲットが終了しました",
++  .ToastAndroidInAbl     = "Android は ABL 自身のメニューで選択します",
++  .ToastFirmwareDt       = "ファームウェアのデバイスツリーを使用します",
++  .ToastModelSet         = "デバイスモデルを {} に設定しました",
++  .LookingOn             = "{} から Linux を探しています",
++  .SrcFirstDrive         = "最初の起動可能なドライブ",
++  .SrcInternal           = "内部ストレージ",
++  .SrcSd                 = "SD カード",
++  .Countdown             = "{1} 秒後に {0} を起動します",
++  .AnyKeyToStay          = "任意のキーで停止",
++  .InfoRam               = "メモリ",
++  .InfoStorage           = "ストレージ",
++  .InfoDisplay           = "ディスプレイ",
++  .InfoModel             = "モデル",
++  .InfoPanel             = "パネル",
++  .DeviceInfo            = "デバイス情報",
++  .Log                   = "ログ",
++  .SectionDebug          = "デバッグ",
++  .DbgUsbLive            = "ライブ USB ホスト",
++  .DbgQuiesce            = "ディスプレイ停止",
++  .DbgPanelLines         = "パネル電源オフ",
++  .InfoChip              = "チップ",
++  .InfoPlatform          = "プラットフォーム",
++  .InfoPmic              = "PMIC",
++  .InfoStorageChip       = "ストレージチップ",
++  .InfoAndroid           = "Android ビルド",
++  .InfoBootloader        = "ブートローダー",
++  .InfoUefi              = "UEFI ファームウェア",
++  .HintMove              = "上下移動",
++  .HintSelect            = "選択",
++  .HintBack              = "戻る",
++  .NoDeviceTrees         = "デバイスツリーが見つかりません",
++  .OneModel              = "1 件のモデルが見つかりました",
++  .NModels               = "{} 件のモデルが見つかりました",
++  .Current               = "現在",
++  .FirmwareDefault       = "ファームウェア標準",
++  .Back                  = "戻る",
++  .ModelExplain          = "Linux の起動に使用するデバイスツリーと画面の向きを選択します。",
++  .FirmwareDtExplain     = "ファームウェア標準のデバイスツリーをそのまま使用して起動します。",
++  .FoundIn               = "{} で検出されました。",
++  .EntriesExplain        = "選択するとすぐに起動します。「起動」はこの順番で試行します。",
++  .NoTriesLeft           = "試行回数上限",
++  .Default               = "デフォルト",
++  .BackToMenu            = "メニューに戻ります。",
++  .LookingForDts         = "デバイスツリーを検索中",
++  .FewSeconds            = "数秒かかる場合があります。",
++  .StartingAndroid       = "Android を起動中",
++  .StartingLinux         = "Linux を起動中",
++  .Starting              = "{} を起動中",
++  .ErrNoImageTitle       = "Linux を起動できませんでした",
++  .ErrNoImageMsg         = "選択された起動元に起動可能なイメージが見つかりません。",
++  .ErrNoImageHint        = "ドライブを確認するか、メニューで起動元を変更してください。",
++  .ErrLoadTitle          = "Linux を開始できませんでした",
++  .ErrLoadHint           = "ドライブ内の起動ファイルを確認するか、起動元を変更してください。",
++  .ErrBootImageFailed    = "ブートイメージの検証に失敗したか、開始できませんでした。",
++  .ErrAndroidTitle       = "Android を起動できません",
++  .ErrAndroidMsg         = "このビルドではこのデバイスの Android をまだ起動できません。",
++  .ErrAndroidHint        = "メニューで起動モードを Linux に設定してください。",
++  .ErrAndroidFailedTitle = "Android を開始できませんでした",
++  .ErrAndroidFailedMsg   = "Android のブートイメージが開始しませんでした。",
++  .ErrAndroidFailedHint  = "ログ画面で詳細を確認してください。Android パーティションを確認するか、"
++                           "起動モードを Linux に設定してください。",
++  .ErrModelTitle         = "デバイスモデルが未設定です",
++  .ErrModelMsg           = "正しいデバイスツリーを選択するにはモデルの設定が必要です。",
++  .PressAnyKeyMenu       = "任意のキーを押してメニューに戻る",
++  .PressAnyKeyModel      = "任意のキーを押してモデルを選択",
++  .ConfirmUninstallTitle = "Linux をアンインストールしますか？",
++  .ConfirmUninstallMsg   = "以下のパーティションと Android の全データが消去されます：",
++  .ConfirmUninstall      = "アンインストール",
++  .ConfirmUninstallFinalTitle = "完全に消去しますか？",
++  .ConfirmUninstallFinalMsg =
++    "リカバリモードで再起動し、Android のデータを消去します。この操作は取り消せません。",
++  .ConfirmUninstallFinal = "消去",
++  .ConfirmEdlTitle       = "EDL モードに入りますか？",
++  .ConfirmEdlMsg         = "このモードでは画面が消灯します。終了するには PC と Qualcomm "
++                           "書き込みツールが必要です。",
++  .ConfirmEdl            = "EDL に入る",
++  .Cancel                = "キャンセル",
++  .AblSettingFailed      = "ABL が設定を変更できませんでした",
++  .AblModelFailed        = "ABL がデバイスモデルを保存できませんでした",
++  .AblNotAnswering       = "ABL が応答しません",
++  .AblRestartFailed      = "ABL を再起動できませんでした（{}）",
++  .RestartingToScan      = "スキャンのため再起動中",
++  .RestartToScanFailed   = "スキャンのための再起動に失敗しました",
++  .ModelScanFailed       = "デバイスモデルを検索できませんでした",
++  .AblActionFailed       = "ABL がその操作を実行できませんでした",
++  .PowerOffFailed        = "電源をオフにできませんでした",
++  .RestartingRecovery    = "リカバリモードへ再起動中",
++  .CfwRemoved            = "Linux を削除しました。リカバリで Android データを消去します。",
++  .WipeInRecovery        = "Linux を削除しました。リカバリモードで初期化（Factory reset）を選択して "
++                           "Android のデータを消去してください。",
++  .UninstallFailed       = "アンインストール失敗",
++  .Uninstalling          = "Linux をアンインストール中",
++  .DontTurnOff           = "電源を切らないでください。",
++  .UninstallNotFound     = "内部ストレージに Linux が見つかりません。",
++  .UninstallUntrusted    = "パーティションテーブルを信頼できないため、何も変更しませんでした。",
++  .UninstallWriteFailed  = "パーティションテーブルの書き込みに失敗しました（{}）。",
++  .UninstallReadBack     = "パーティションテーブルの照合に失敗しました。",
++  .UninstallError        = "エラーが発生しました（{}）。",
++  .ErrWipeTitle          = "Linux を削除しました",
++  .WipeByHand            = "起動モードを Android に設定できませんでした。起動モードを Android に"
++                           "設定してから、リカバリモードで初期化（Factory reset）を選択してください。",
++  .Unknown               = "不明",
++  .NotInserted           = "未挿入",
++  .SrcAblScan            = "ABL のスキャン",
++  .EntryType1            = "BLS エントリ",
++  .EntryUki              = "統合カーネルイメージ (UKI)",
++  .InternalStorage       = "内部ストレージ",
++  .RemovableStorage      = "外部ストレージ",
++};
++
++STATIC CONST LANG_STRINGS mRu = {
++  .Language              = "Язык",
++  .SectionBoot           = "Загрузка",
++  .SectionSettings       = "Настройки",
++  .SectionSystem         = "Система",
++  .Start                 = "Запуск",
++  .StartLinux            = "Запустить Linux",
++  .StartAndroid          = "Запустить Android",
++  .BootEntries           = "Записи загрузки",
++  .BootImage             = "Загрузочный образ",
++  .DefaultFile           = "Загрузчик EFI",
++  .RestartBootloader     = "Перезагрузить загрузчик",
++  .RecoveryMode          = "Режим восстановления",
++  .Edl                   = "Аварийный режим (EDL)",
++  .OtherSlot             = "Загрузить другой слот",
++  .BootMode              = "Режим загрузки",
++  .AblMode               = "Режим ABL",
++  .Verbose               = "Подробный",
++  .Silent                = "Тихий",
++  .VolumeUp              = "Кнопка Громкость+ при включении",
++  .VolLinuxExternal      = "Linux (внешний)",
++  .VolRecovery           = "Восстановление",
++  .BootSource            = "Источник загрузки",
++  .Auto                  = "Авто",
++  .Internal              = "Внутренняя память",
++  .SdCard                = "SD-карта",
++  .Charging              = "Зарядка в выкл. состоянии",
++  .On                    = "Вкл.",
++  .Off                   = "Выкл.",
++  .Rotation              = "Поворот экрана",
++  .CustomLogo            = "Свой логотип загрузки",
++  .RotationAuto          = "Авто ({}°)",
++  .Timeout               = "Тайм-аут меню",
++  .Seconds               = "{} с",
++  .DeviceModel           = "Модель устройства",
++  .NotSet                = "Не выбрана",
++  .UninstallCfw          = "Удалить Linux",
++  .PowerOff              = "Выключить",
++  .ToastTargetExited     = "Загрузочная цель завершила работу",
++  .ToastAndroidInAbl     = "Android выбирается в собственном меню ABL",
++  .ToastFirmwareDt       = "Используется дерево устройств прошивки",
++  .ToastModelSet         = "Модель устройства: {}",
++  .LookingOn             = "Поиск Linux на: {}",
++  .SrcFirstDrive         = "первом загрузочном диске",
++  .SrcInternal           = "внутренней памяти",
++  .SrcSd                 = "SD-карте",
++  .Countdown             = "Запуск {0} через {1} с",
++  .AnyKeyToStay          = "Любая кнопка: отмена",
++  .InfoRam               = "ОЗУ",
++  .InfoStorage           = "Память",
++  .InfoDisplay           = "Экран",
++  .InfoModel             = "Модель",
++  .InfoPanel             = "Панель",
++  .DeviceInfo            = "Об устройстве",
++  .Log                   = "Журнал",
++  .SectionDebug          = "Отладка",
++  .DbgUsbLive            = "Активный USB-хост",
++  .DbgQuiesce            = "Отключать дисплей",
++  .DbgPanelLines         = "Отключать питание панели",
++  .InfoChip              = "Чип",
++  .InfoPlatform          = "Платформа",
++  .InfoPmic              = "PMIC",
++  .InfoStorageChip       = "Чип памяти",
++  .InfoAndroid           = "Сборка Android",
++  .InfoBootloader        = "Загрузчик",
++  .InfoUefi              = "Прошивка UEFI",
++  .HintMove              = "Вверх/Вниз",
++  .HintSelect            = "Выбрать",
++  .HintBack              = "Назад",
++  .NoDeviceTrees         = "Деревья устройств не найдены",
++  .OneModel              = "Найдена 1 модель",
++  .NModels               = "Найдено моделей: {}",
++  .Current               = "Текущая",
++  .FirmwareDefault       = "По умолчанию (прошивка)",
++  .Back                  = "Назад",
++  .ModelExplain          = "Модель определяет дерево устройств (DTB) и поворот экрана для Linux.",
++  .FirmwareDtExplain     = "Загрузка с деревом устройств, предоставленным прошивкой.",
++  .FoundIn               = " Найдено в: {}.",
++  .EntriesExplain        = "Выберите запись для запуска. «Запуск» пробует их по порядку.",
++  .NoTriesLeft           = "Попытки исчерпаны",
++  .Default               = "По умолчанию",
++  .BackToMenu            = "Вернуться в меню.",
++  .LookingForDts         = "Поиск деревьев устройств",
++  .FewSeconds            = "Это может занять несколько секунд.",
++  .StartingAndroid       = "Запуск Android",
++  .StartingLinux         = "Запуск Linux",
++  .Starting              = "Запуск {}",
++  .ErrNoImageTitle       = "Не удалось загрузить Linux",
++  .ErrNoImageMsg         = "На выбранном источнике не найден загрузочный образ.",
++  .ErrNoImageHint        = "Проверьте носитель или измените источник загрузки в меню.",
++  .ErrLoadTitle          = "Не удалось запустить Linux",
++  .ErrLoadHint           = "Проверьте файлы загрузки на носителе или смените источник.",
++  .ErrBootImageFailed    = "Загрузочный образ не прошёл проверку или не запустился.",
++  .ErrAndroidTitle       = "Загрузка Android недоступна",
++  .ErrAndroidMsg         = "Эта сборка пока не может запустить Android на этом устройстве.",
++  .ErrAndroidHint        = "Выберите режим загрузки Linux в меню.",
++  .ErrAndroidFailedTitle = "Не удалось запустить Android",
++  .ErrAndroidFailedMsg   = "Загрузочный образ Android не запустился.",
++  .ErrAndroidFailedHint  = "Причина указана в журнале. Проверьте разделы Android или выберите Linux.",
++  .ErrModelTitle         = "Модель устройства не выбрана",
++  .ErrModelMsg           = "Для выбора правильного дерева устройств укажите модель.",
++  .PressAnyKeyMenu       = "Нажмите любую кнопку для возврата в меню",
++  .PressAnyKeyModel      = "Нажмите любую кнопку для выбора модели",
++  .ConfirmUninstallTitle = "Удалить Linux?",
++  .ConfirmUninstallMsg   = "Будут удалены следующие разделы и все данные Android:",
++  .ConfirmUninstall      = "Удалить",
++  .ConfirmUninstallFinalTitle = "Удалить навсегда?",
++  .ConfirmUninstallFinalMsg =
++    "Устройство перезагрузится в режим восстановления и очистит данные Android. "
++    "Это действие необратимо.",
++  .ConfirmUninstallFinal = "Очистить",
++  .ConfirmEdlTitle       = "Войти в аварийный режим (EDL)?",
++  .ConfirmEdlMsg         = "Экран останется выключенным. Для выхода потребуется ПК с программатором Qualcomm.",
++  .ConfirmEdl            = "Войти в EDL",
++  .Cancel                = "Отмена",
++  .AblSettingFailed      = "ABL не смог изменить эту настройку",
++  .AblModelFailed        = "ABL не смог сохранить модель устройства",
++  .AblNotAnswering       = "ABL перестал отвечать",
++  .AblRestartFailed      = "ABL не смог перезагрузиться ({})",
++  .RestartingToScan      = "Перезагрузка для сканирования",
++  .RestartToScanFailed   = "Не удалось перезагрузить для сканирования",
++  .ModelScanFailed       = "Ошибка поиска моделей устройств",
++  .AblActionFailed       = "ABL не смог выполнить это действие",
++  .PowerOffFailed        = "Не удалось выключить устройство",
++  .RestartingRecovery    = "Перезагрузка в режим восстановления",
++  .CfwRemoved            = "Linux удалён. Далее режим восстановления очистит данные Android.",
++  .WipeInRecovery        = "Linux удалён. Выберите сброс настроек (Factory reset) в режиме "
++                           "восстановления, чтобы очистить данные Android.",
++  .UninstallFailed       = "Ошибка удаления",
++  .Uninstalling          = "Удаление Linux",
++  .DontTurnOff           = "Не выключайте устройство.",
++  .UninstallNotFound     = "Linux больше не установлен во внутренней памяти.",
++  .UninstallUntrusted    = "Таблице разделов нельзя доверять, поэтому ничего не было изменено.",
++  .UninstallWriteFailed  = "Ошибка записи таблицы разделов ({}).",
++  .UninstallReadBack     = "Ошибка проверки записанной таблицы разделов.",
++  .UninstallError        = "Произошла ошибка ({}).",
++  .ErrWipeTitle          = "Linux удалён",
++  .WipeByHand            = "Не удалось установить Android как режим загрузки. Установите режим "
++                           "загрузки Android, затем выберите сброс настроек (Factory reset) в "
++                           "режиме восстановления.",
++  .Unknown               = "Неизвестно",
++  .NotInserted           = "Не вставлена",
++  .SrcAblScan            = "сканировании ABL",
++  .EntryType1            = "Запись BLS",
++  .EntryUki              = "Единый образ ядра (UKI)",
++  .InternalStorage       = "Внутренняя память",
++  .RemovableStorage      = "Внешний носитель",
++};
++
+ STATIC CONST LANG_STRINGS *CONST mLangs[LANG_COUNT] = {
+   [LANG_EN]      = &mEn,
+   [LANG_ZH_HANS] = &mZhHans,
++  [LANG_JA]      = &mJa,
++  [LANG_RU]      = &mRu,
+ };
+ 
+ // Each language's name in itself, for the Language setting.
+ STATIC CONST CHAR8 *CONST mNames[LANG_COUNT] = {
+   [LANG_EN]      = "English",
+   [LANG_ZH_HANS] = "简体中文",
++  [LANG_JA]      = "日本語",
++  [LANG_RU]      = "Русский",
+ };
+ 
+ CONST LANG_STRINGS *gStrings = &mEn;
+diff --git a/Ui/Lang.h b/Ui/Lang.h
+index 7090069..3238546 100644
+--- a/Ui/Lang.h
++++ b/Ui/Lang.h
+@@ -17,7 +17,7 @@
+ #include "Base/OablBase.h"
+ 
+ // The stored values of the Language setting. Add new ones at the end.
+-typedef enum { LANG_EN, LANG_ZH_HANS, LANG_COUNT } LANG_ID;
++typedef enum { LANG_EN, LANG_ZH_HANS, LANG_JA, LANG_RU, LANG_COUNT } LANG_ID;
+ 
+ typedef struct _LANG_STRINGS {
+   CONST CHAR8 *Language;
+diff --git a/Ui/Ui.h b/Ui/Ui.h
+index 17e979f..6564c30 100644
+--- a/Ui/Ui.h
++++ b/Ui/Ui.h
+@@ -30,7 +30,14 @@ typedef struct _DEVICE_INFO {
+ 
+ // Input and commands
+ 
+-typedef enum { INPUT_UP, INPUT_DOWN, INPUT_SELECT, INPUT_BACK } INPUT;
++typedef enum {
++  INPUT_UP,
++  INPUT_DOWN,
++  INPUT_LEFT,
++  INPUT_RIGHT,
++  INPUT_SELECT,
++  INPUT_BACK
++} INPUT;
+ 
+ // How the user drives the menu. It only changes the footer hints.
+ typedef enum {
+diff --git a/View/Frame.c b/View/Frame.c
+index 1c281fd..e5db955 100644
+--- a/View/Frame.c
++++ b/View/Frame.c
+@@ -308,7 +308,11 @@ HashCells (VOID)
+         if (Split) {
+           BOX Cell = {Cx * CELL, Cy * CELL, (Cx + 1) * CELL, (Cy + 1) * CELL};
+           Cell     = Intersect (Box, Cell);
+-          Piece    = Hash (Code, &Cell, sizeof (Cell));
++          Piece    = Mix (
++            Mix (Mix (Mix (Code, (UINT32)Cell.X0), (UINT32)Cell.Y0),
++                 (UINT32)Cell.X1),
++            (UINT32)Cell.Y1
++          );
+         }
+         Row[Cx] = Mix (Row[Cx], Piece);
+       }
+@@ -491,9 +495,9 @@ PresentArea (IN BOX Area)
+   CONST UINT32 *Pixels = mFrame.Pixels;
+   INT32         W      = mFrame.W;
+   INT32         H      = mFrame.H;
+-  INT32         AreaW  = Area.X1 - Area.X0;
+-  INT32         AreaH  = Area.Y1 - Area.Y0;
+-  PRESENT_BLIT  Blit   = mFrame.Panel.Present;
++  INT32         AreaW = Area.X1 - Area.X0;
++  INT32         AreaH = Area.Y1 - Area.Y0;
++  PRESENT_BLIT  Blit  = mFrame.Panel.Present;
+ 
+   if (mFrame.Panel.Logical) {
+     for (INT32 Y = Area.Y0; Y < Area.Y1; Y++) {
+@@ -511,12 +515,18 @@ PresentArea (IN BOX Area)
+     );
+     return;
+   case 90:
+-    // (X, Y) goes to (H - 1 - Y, X).
+-    for (INT32 Y = Area.Y0; Y < Area.Y1; Y++) {
+-      CONST UINT32 *Row    = Pixels + (UINTN)Y * W;
+-      UINT32       *Column = Out + (Area.Y1 - 1 - Y);
+-      for (INT32 X = Area.X0; X < Area.X1; X++) {
+-        Column[(UINTN)(X - Area.X0) * AreaH] = Row[X];
++    // (X, Y) goes to (H - 1 - Y, X). Tile in 16x16 blocks for L1 cache locality.
++    for (INT32 By = Area.Y0; By < Area.Y1; By += 16) {
++      INT32 YEnd = By + 16 < Area.Y1 ? By + 16 : Area.Y1;
++      for (INT32 Bx = Area.X0; Bx < Area.X1; Bx += 16) {
++        INT32 XEnd = Bx + 16 < Area.X1 ? Bx + 16 : Area.X1;
++        for (INT32 Y = By; Y < YEnd; Y++) {
++          CONST UINT32 *Row    = Pixels + (UINTN)Y * W;
++          UINT32       *Column = Out + (Area.Y1 - 1 - Y);
++          for (INT32 X = Bx; X < XEnd; X++) {
++            Column[(UINTN)(X - Area.X0) * AreaH] = Row[X];
++          }
++        }
+       }
+     }
+     Blit (
+@@ -538,12 +548,18 @@ PresentArea (IN BOX Area)
+     );
+     return;
+   default:
+-    // 270: (X, Y) goes to (Y, W - 1 - X).
+-    for (INT32 Y = Area.Y0; Y < Area.Y1; Y++) {
+-      CONST UINT32 *Row    = Pixels + (UINTN)Y * W;
+-      UINT32       *Column = Out + (Y - Area.Y0);
+-      for (INT32 X = Area.X0; X < Area.X1; X++) {
+-        Column[(UINTN)(Area.X1 - 1 - X) * AreaH] = Row[X];
++    // 270: (X, Y) goes to (Y, W - 1 - X). Tile in 16x16 blocks for L1 cache locality.
++    for (INT32 By = Area.Y0; By < Area.Y1; By += 16) {
++      INT32 YEnd = By + 16 < Area.Y1 ? By + 16 : Area.Y1;
++      for (INT32 Bx = Area.X0; Bx < Area.X1; Bx += 16) {
++        INT32 XEnd = Bx + 16 < Area.X1 ? Bx + 16 : Area.X1;
++        for (INT32 Y = By; Y < YEnd; Y++) {
++          CONST UINT32 *Row    = Pixels + (UINTN)Y * W;
++          UINT32       *Column = Out + (Y - Area.Y0);
++          for (INT32 X = Bx; X < XEnd; X++) {
++            Column[(UINTN)(Area.X1 - 1 - X) * AreaH] = Row[X];
++          }
++        }
+       }
+     }
+     Blit (
+diff --git a/View/OpenAblWordmarkArt.h b/View/OpenAblWordmarkArt.h
+new file mode 100644
+index 0000000..620706a
+--- /dev/null
++++ b/View/OpenAblWordmarkArt.h
+@@ -0,0 +1,80 @@
++/* Auto-generated by scripts/import-ssalmon-art.py from openabl-wordmark.png */
++#pragma once
++
++#define OpenAblWordmark_W 70
++#define OpenAblWordmark_H 20
++#define OpenAblWordmark_PALETTE_COUNT 18
++#define OpenAblWordmark_RLE_SIZE 1050
++
++STATIC CONST UINT32 gOpenAblWordmarkPalette[18] = {
++  0x00000000U, 0xFFD4D697U, 0xFFDF7126U, 0xFFDAAF66U, 0xFFF1AB34U, 0xFFFFD034U, 0xFFAE5A36U, 0xE2F3AC2EU, 0xFF000000U, 0xFF4A043AU, 0xFF7F4916U, 0xFF2F0024U, 0xFFD95763U, 0xFF903049U, 0xFFD46C96U, 0xFFA64A77U, 0xFFA14771U, 0xE2A04573U
++};
++
++STATIC CONST UINT8 gOpenAblWordmarkRle[1050] = {
++  0x02, 0x00, 0x08, 0x01, 0x1F, 0x00, 0x1B, 0x01, 0x03, 0x00, 0x02, 0x01, 0x06, 0x02, 0x02, 0x01,
++  0x1D, 0x00, 0x02, 0x01, 0x05, 0x02, 0x03, 0x03, 0x09, 0x02, 0x01, 0x03, 0x07, 0x02, 0x01, 0x01,
++  0x02, 0x00, 0x02, 0x01, 0x02, 0x02, 0x01, 0x04, 0x02, 0x05, 0x01, 0x04, 0x02, 0x02, 0x02, 0x01,
++  0x1C, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01, 0x04, 0x03, 0x05, 0x01, 0x04, 0x01, 0x02, 0x02, 0x03,
++  0x01, 0x02, 0x01, 0x04, 0x05, 0x05, 0x01, 0x04, 0x02, 0x02, 0x01, 0x06, 0x01, 0x04, 0x03, 0x05,
++  0x01, 0x04, 0x01, 0x06, 0x01, 0x01, 0x02, 0x00, 0x01, 0x01, 0x02, 0x02, 0x06, 0x05, 0x02, 0x02,
++  0x1E, 0x01, 0x01, 0x02, 0x05, 0x05, 0x01, 0x02, 0x02, 0x03, 0x02, 0x06, 0x02, 0x05, 0x02, 0x02,
++  0x02, 0x05, 0x01, 0x04, 0x01, 0x02, 0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x02, 0x01,
++  0x02, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01, 0x04, 0x01, 0x05, 0x01, 0x04, 0x02, 0x02, 0x01, 0x04,
++  0x01, 0x05, 0x01, 0x07, 0x09, 0x02, 0x02, 0x03, 0x06, 0x02, 0x02, 0x03, 0x03, 0x02, 0x01, 0x06,
++  0x04, 0x02, 0x03, 0x03, 0x01, 0x02, 0x01, 0x04, 0x02, 0x05, 0x01, 0x02, 0x02, 0x05, 0x01, 0x04,
++  0x01, 0x02, 0x02, 0x03, 0x01, 0x06, 0x02, 0x05, 0x02, 0x08, 0x01, 0x06, 0x02, 0x05, 0x01, 0x06,
++  0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x01, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x02,
++  0x02, 0x05, 0x01, 0x06, 0x02, 0x08, 0x01, 0x06, 0x02, 0x05, 0x02, 0x02, 0x05, 0x05, 0x01, 0x04,
++  0x03, 0x02, 0x01, 0x04, 0x04, 0x05, 0x01, 0x04, 0x01, 0x02, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06,
++  0x01, 0x04, 0x01, 0x05, 0x01, 0x04, 0x02, 0x02, 0x02, 0x03, 0x01, 0x02, 0x02, 0x05, 0x01, 0x04,
++  0x01, 0x08, 0x01, 0x04, 0x02, 0x05, 0x01, 0x02, 0x02, 0x03, 0x01, 0x06, 0x02, 0x05, 0x02, 0x08,
++  0x01, 0x06, 0x02, 0x05, 0x01, 0x06, 0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x01, 0x01,
++  0x03, 0x00, 0x01, 0x01, 0x01, 0x02, 0x02, 0x05, 0x04, 0x08, 0x02, 0x05, 0x01, 0x02, 0x01, 0x06,
++  0x01, 0x04, 0x02, 0x05, 0x02, 0x02, 0x01, 0x05, 0x01, 0x04, 0x02, 0x02, 0x02, 0x05, 0x02, 0x02,
++  0x02, 0x05, 0x01, 0x02, 0x01, 0x06, 0x01, 0x04, 0x02, 0x05, 0x01, 0x02, 0x03, 0x05, 0x01, 0x04,
++  0x01, 0x06, 0x02, 0x03, 0x01, 0x02, 0x02, 0x05, 0x01, 0x06, 0x01, 0x08, 0x01, 0x06, 0x02, 0x05,
++  0x01, 0x02, 0x02, 0x03, 0x01, 0x06, 0x02, 0x05, 0x02, 0x08, 0x01, 0x06, 0x01, 0x05, 0x01, 0x04,
++  0x01, 0x06, 0x01, 0x03, 0x01, 0x06, 0x03, 0x05, 0x01, 0x06, 0x01, 0x01, 0x03, 0x00, 0x01, 0x01,
++  0x01, 0x09, 0x02, 0x02, 0x04, 0x08, 0x02, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x05,
++  0x02, 0x08, 0x02, 0x05, 0x02, 0x06, 0x02, 0x05, 0x02, 0x08, 0x02, 0x05, 0x01, 0x02, 0x02, 0x06,
++  0x07, 0x05, 0x01, 0x06, 0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x03, 0x08, 0x02, 0x02, 0x01, 0x09,
++  0x02, 0x03, 0x01, 0x09, 0x06, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x03, 0x02, 0x01, 0x09,
++  0x01, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x09, 0x02, 0x02, 0x04, 0x08, 0x02, 0x02, 0x01, 0x09,
++  0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x02, 0x08, 0x02, 0x02, 0x02, 0x06, 0x02, 0x02, 0x02, 0x08,
++  0x02, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x01, 0x06, 0x01, 0x0A, 0x01, 0x06,
++  0x02, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x03, 0x08, 0x02, 0x02, 0x01, 0x09,
++  0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x02, 0x0A, 0x02, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09,
++  0x03, 0x02, 0x01, 0x09, 0x01, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x09, 0x02, 0x02, 0x04, 0x08,
++  0x02, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x02, 0x08, 0x02, 0x02, 0x02, 0x09,
++  0x06, 0x02, 0x01, 0x09, 0x01, 0x03, 0x01, 0x06, 0x02, 0x02, 0x03, 0x0B, 0x02, 0x02, 0x01, 0x09,
++  0x02, 0x03, 0x01, 0x09, 0x02, 0x02, 0x03, 0x06, 0x02, 0x02, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09,
++  0x02, 0x02, 0x02, 0x08, 0x01, 0x0A, 0x01, 0x02, 0x01, 0x06, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09,
++  0x03, 0x02, 0x01, 0x09, 0x05, 0x01, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x0D, 0x02, 0x08, 0x01, 0x0D,
++  0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x05, 0x0C, 0x01, 0x0D, 0x01, 0x0B, 0x01, 0x09,
++  0x05, 0x0C, 0x01, 0x0D, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x0B, 0x01, 0x03,
++  0x01, 0x0B, 0x02, 0x0C, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x07, 0x0C, 0x01, 0x09, 0x02, 0x03,
++  0x01, 0x09, 0x02, 0x0C, 0x02, 0x08, 0x01, 0x0D, 0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09,
++  0x03, 0x0C, 0x01, 0x09, 0x01, 0x01, 0x02, 0x06, 0x02, 0x01, 0x01, 0x0B, 0x01, 0x0D, 0x02, 0x0C,
++  0x02, 0x0D, 0x02, 0x0C, 0x01, 0x0D, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x04, 0x0C, 0x01, 0x0D,
++  0x01, 0x09, 0x01, 0x0B, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x0D, 0x03, 0x09, 0x01, 0x0B, 0x01, 0x03,
++  0x01, 0x09, 0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0C, 0x01, 0x09, 0x02, 0x03,
++  0x01, 0x09, 0x02, 0x0C, 0x03, 0x0B, 0x02, 0x0C, 0x01, 0x09, 0x02, 0x03, 0x01, 0x09, 0x02, 0x0C,
++  0x02, 0x08, 0x01, 0x0D, 0x02, 0x0C, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x03, 0x0C, 0x02, 0x09,
++  0x01, 0x0E, 0x01, 0x09, 0x02, 0x01, 0x01, 0x0B, 0x01, 0x09, 0x06, 0x0E, 0x01, 0x09, 0x01, 0x0B,
++  0x01, 0x03, 0x01, 0x09, 0x02, 0x0E, 0x01, 0x09, 0x03, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x01, 0x0D,
++  0x05, 0x0E, 0x02, 0x0B, 0x01, 0x0F, 0x02, 0x0E, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0E,
++  0x01, 0x10, 0x02, 0x0B, 0x01, 0x10, 0x02, 0x0E, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x0B, 0x02, 0x0E,
++  0x01, 0x10, 0x02, 0x0B, 0x01, 0x09, 0x06, 0x0E, 0x01, 0x10, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09,
++  0x06, 0x0E, 0x01, 0x09, 0x03, 0x01, 0x01, 0x0B, 0x01, 0x09, 0x01, 0x11, 0x02, 0x0E, 0x01, 0x11,
++  0x01, 0x09, 0x01, 0x0B, 0x02, 0x03, 0x01, 0x09, 0x02, 0x0E, 0x01, 0x09, 0x05, 0x03, 0x01, 0x09,
++  0x01, 0x0F, 0x04, 0x0E, 0x02, 0x0B, 0x03, 0x0E, 0x01, 0x09, 0x01, 0x03, 0x01, 0x09, 0x03, 0x0E,
++  0x02, 0x0B, 0x03, 0x0E, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x0B, 0x03, 0x0E, 0x02, 0x0B, 0x01, 0x10,
++  0x05, 0x0E, 0x01, 0x10, 0x01, 0x0B, 0x01, 0x03, 0x01, 0x09, 0x01, 0x10, 0x05, 0x0E, 0x01, 0x10,
++  0x01, 0x09, 0x01, 0x01, 0x01, 0x00, 0x03, 0x01, 0x04, 0x09, 0x03, 0x01, 0x01, 0x03, 0x01, 0x09,
++  0x02, 0x0E, 0x01, 0x09, 0x06, 0x03, 0x05, 0x09, 0x02, 0x0B, 0x04, 0x09, 0x01, 0x03, 0x0A, 0x09,
++  0x01, 0x03, 0x0D, 0x09, 0x02, 0x03, 0x09, 0x09, 0x01, 0x01, 0x03, 0x00, 0x06, 0x01, 0x01, 0x00,
++  0x01, 0x01, 0x01, 0x03, 0x01, 0x09, 0x02, 0x0E, 0x01, 0x09, 0x01, 0x0B, 0x01, 0x03, 0x34, 0x01,
++  0x0A, 0x00, 0x01, 0x01, 0x01, 0x0B, 0x01, 0x0D, 0x02, 0x0E, 0x01, 0x0D, 0x02, 0x0B, 0x01, 0x01,
++  0x3D, 0x00, 0x01, 0x01, 0x01, 0x09, 0x05, 0x0E, 0x01, 0x09, 0x01, 0x01, 0x3D, 0x00, 0x01, 0x01,
++  0x07, 0x09, 0x01, 0x01, 0x3D, 0x00, 0x09, 0x01, 0x33, 0x00,
++};
 diff --git a/View/View.c b/View/View.c
-index f1644ab..5e15758 100644
+index f1644ab..ab3b544 100644
 --- a/View/View.c
 +++ b/View/View.c
 @@ -24,6 +24,11 @@
  #include "View/Text.h"
  #include "microui.h"
  
-+#if __has_include("View/HolodorWordmarkArt.h")
-+#include "View/HolodorWordmarkArt.h"
-+#define HAVE_HOLODOR_WORDMARK_ART 1
++#if __has_include("View/OpenAblWordmarkArt.h")
++#include "View/OpenAblWordmarkArt.h"
++#define HAVE_OPENABL_WORDMARK_ART 1
 +#endif
 +
  extern CONST UINT8 gOablAssetFontCjk[];
  extern CONST UINTN gOablAssetFontCjkSize;
  
-@@ -763,16 +768,21 @@ RowItem (
+@@ -763,12 +768,30 @@ RowItem (
  
  // Header and footer
  
--// Returns the width of the "OpenABL" wordmark at Size.
-+// Returns the width of the "Holodor" wordmark at Size.
++#ifdef HAVE_OPENABL_WORDMARK_ART
++STATIC INT32
++WordmarkScale (IN float Size)
++{
++  return Imax ((INT32)RoundF (ToPx (Size) * 2.0f / (float)OpenAblWordmark_H), 1);
++}
++
++STATIC float
++WordmarkHeight (IN float Size)
++{
++  return (float)(OpenAblWordmark_H * WordmarkScale (Size));
++}
++#endif
++
+ // Returns the width of the "OpenABL" wordmark at Size.
  STATIC float
  WordmarkWidth (IN float Size)
  {
--  return Measure ("Open", Size, FONT_WEIGHT_MEDIUM) +
--         Measure ("ABL", Size, FONT_WEIGHT_MEDIUM);
-+#ifdef HAVE_HOLODOR_WORDMARK_ART
-+  INT32 Scale = Imax ((INT32)RoundF (ToPx (Size / 10.0f)), 1);
-+  return (float)(HolodorWordmark_W * Scale);
++#ifdef HAVE_OPENABL_WORDMARK_ART
++  return (float)(OpenAblWordmark_W * WordmarkScale (Size));
 +#else
-+  return Measure ("Holo", Size, FONT_WEIGHT_MEDIUM) +
-+         Measure ("dor", Size, FONT_WEIGHT_MEDIUM);
+   return Measure ("Open", Size, FONT_WEIGHT_MEDIUM) +
+          Measure ("ABL", Size, FONT_WEIGHT_MEDIUM);
 +#endif
  }
  
--// Draws the "OpenABL" wordmark from X, its capitals centred on Cy: "Open"
--// in the text colour, "ABL" in the brand colour.
-+// Draws the "Holodor" wordmark from X, its capitals centred on Cy: "Holo"
-+// in the text colour, "dor" in the brand colour.
- STATIC VOID
- Wordmark (
-   IN float X,
-@@ -780,18 +790,50 @@ Wordmark (
+ // Draws the "OpenABL" wordmark from X, its capitals centred on Cy: "Open"
+@@ -780,6 +803,38 @@ Wordmark (
    IN float Size
  )
  {
--  float OpenW = Measure ("Open", Size, FONT_WEIGHT_MEDIUM);
--  float AblW  = Measure ("ABL", Size, FONT_WEIGHT_MEDIUM);
-+#ifdef HAVE_HOLODOR_WORDMARK_ART
-+  INT32 Scale = Imax ((INT32)RoundF (ToPx (Size / 10.0f)), 1);
++#ifdef HAVE_OPENABL_WORDMARK_ART
++  INT32 Scale = WordmarkScale (Size);
 +  INT32 X0    = (INT32)RoundF (X);
-+  INT32 Y0    = (INT32)RoundF (Cy) - (HolodorWordmark_H * Scale) / 2;
++  INT32 Y0    = (INT32)RoundF (Cy - (float)(OpenAblWordmark_H * Scale) / 2.0f);
 +  INT32 Px    = 0;
 +  INT32 Py    = 0;
-+  for (UINTN Off = 0; Off + 1 < HolodorWordmark_RLE_SIZE; Off += 2) {
-+    UINT32 Rem   = gHolodorWordmarkRle[Off];
-+    UINT32 Argb  = gHolodorWordmarkPalette[gHolodorWordmarkRle[Off + 1]];
++
++  for (UINTN Off = 0; Off + 1 < OpenAblWordmark_RLE_SIZE; Off += 2) {
++    UINT32 Rem   = gOpenAblWordmarkRle[Off];
++    UINT32 Argb  = gOpenAblWordmarkPalette[gOpenAblWordmarkRle[Off + 1]];
 +    UINT32 Rgb   = Argb & 0xFFFFFFU;
 +    UINT8  Alpha = (UINT8)(Argb >> 24);
-+    while (Rem > 0 && Py < HolodorWordmark_H) {
-+      UINT32 Span = (UINT32)(HolodorWordmark_W - Px);
++    while (Rem > 0 && Py < OpenAblWordmark_H) {
++      UINT32 Span = (UINT32)(OpenAblWordmark_W - Px);
 +      if (Span > Rem) {
 +        Span = Rem;
 +      }
@@ -1568,7 +4584,7 @@ index f1644ab..5e15758 100644
 +        );
 +      }
 +      Px += (INT32)Span;
-+      if (Px >= HolodorWordmark_W) {
++      if (Px >= OpenAblWordmark_W) {
 +        Px = 0;
 +        Py++;
 +      }
@@ -1576,26 +4592,73 @@ index f1644ab..5e15758 100644
 +    }
 +  }
 +#else
-+  float OpenW = Measure ("Holo", Size, FONT_WEIGHT_MEDIUM);
-+  float AblW  = Measure ("dor", Size, FONT_WEIGHT_MEDIUM);
+   float OpenW = Measure ("Open", Size, FONT_WEIGHT_MEDIUM);
+   float AblW  = Measure ("ABL", Size, FONT_WEIGHT_MEDIUM);
    float H     = ToPx (Size) * 2;
- 
-   TextIn (
--    Rectf (X, Cy - H / 2, OpenW + ToPx (2), H), "Open", Size,
-+    Rectf (X, Cy - H / 2, OpenW + ToPx (2), H), "Holo", Size,
-     FONT_WEIGHT_MEDIUM, THEME_TEXT, ALIGN_LEFT
-   );
-   TextIn (
--    Rectf (X + OpenW, Cy - H / 2, AblW + ToPx (2), H), "ABL", Size,
-+    Rectf (X + OpenW, Cy - H / 2, AblW + ToPx (2), H), "dor", Size,
+@@ -792,6 +847,7 @@ Wordmark (
+     Rectf (X + OpenW, Cy - H / 2, AblW + ToPx (2), H), "ABL", Size,
      FONT_WEIGHT_MEDIUM, THEME_BRAND, ALIGN_LEFT
    );
 +#endif
  }
  
  // The wordmark and the version in a chip at the right.
+@@ -801,7 +857,7 @@ HeaderDraw (IN CONST APP *A)
+   RECT  R           = mView.Header;
+   CHAR8 Version[48] = "v";
+ 
+-  Wordmark ((float)R.X, CenterY (R), 20);
++  Wordmark ((float)R.X, CenterY (R), 33.5f);
+   AsciiStrAppend (Version, sizeof (Version), A->Version);
+   float ChipW = Measure (Version, 12.5f, FONT_WEIGHT_REGULAR) + ToPx (20);
+   float ChipH = ToPx (24);
+@@ -1222,7 +1278,7 @@ MenuDraw (IN OUT APP *A)
+     Headers[Index] = Rows[Index].Header != NULL;
+     Heights[Index] = ToPxInt (Headers[Index] ? 22 : 30);
+   }
+-  ListInit (&List, Area, ToPxInt (14), Count, Heights, Headers);
++  ListInit (&List, Area, ToPxInt (11), Count, Heights, Headers);
+   ListPlace (&List, Focus, &A->Menu.Scroll);
+   for (UINTN Index = List.First; Index < List.End; Index++) {
+     RECT Row = ListRow (&List, Index);
+@@ -1684,13 +1740,22 @@ STATIC VOID
+ BootingDraw (IN CONST APP *A)
+ {
+   float        Cx   = CenterX (mView.Body);
++#ifdef HAVE_OPENABL_WORDMARK_ART
++  float        CapH = WordmarkHeight (30);
++  float        Y    = CenterY (mView.Body) - CapH / 2 - ToPx (36);
++#else
+   float        CapH = FontCapHeight (ToPx (40));
+   float        Y    = CenterY (mView.Body) - ToPx (60);
++#endif
+   CHAR8        What[160];
+   CHAR8        Detail[ENTRY_DETAIL_SIZE];
+   CONST CHAR8 *Title = AppBootTitle (A);
+ 
++#ifdef HAVE_OPENABL_WORDMARK_ART
++  Wordmark (Cx - WordmarkWidth (30) / 2, Y + CapH / 2, 30);
++#else
+   Wordmark (Cx - WordmarkWidth (40) / 2, Y + CapH / 2, 40);
++#endif
+   Y += CapH + ToPx (18);
+   if (A->Settings.BootMode == BOOT_MODE_ANDROID) {
+     AsciiStrCopy (What, sizeof (What), gStrings->StartingAndroid);
+@@ -1996,9 +2061,9 @@ Layout (IN CONST APP *A)
+   INT32 Gap;
+ 
+   mView.Unit = (float)Imin (mView.W, mView.H) / 360.0f;
+-  Gap        = ToPxInt (10);
+-  Area       = Inset (Full, ToPxInt (14));
+-  TakeTop (Area, ToPxInt (36), &mView.Header, &Rest);
++  Gap        = ToPxInt (6);
++  Area       = Inset (Full, ToPxInt (10));
++  TakeTop (Area, ToPxInt (70), &mView.Header, &Rest);
+   Rest = Rect (Rest.X, Rest.Y + Gap, Rest.W, Rest.H - Gap);
+   TakeBottom (Rest, ToPxInt (26), &mView.Body, &mView.Footer);
+   mView.Body.H -= Gap;
 diff --git a/build.sh b/build.sh
-index 38df141..79f2426 100755
+index 38df141..0ab8177 100755
 --- a/build.sh
 +++ b/build.sh
 @@ -34,17 +34,17 @@ usage() {
@@ -1618,10 +4681,10 @@ index 38df141..79f2426 100755
 +    sm6115) SIGN=-v6 PVMFW=false BUNDLED_USB=1 ABL_EXTRA=TARGET_SOC_SM6115=1 OWN=devinfo-settings,loader-quirks ;;
 +    sm6450) OWN=devinfo-settings,sdcc-sm6450 ;;
 +    sm7675) OWN=devinfo-settings,sdcc-sm7675 ;;
-+    sm8550) OWN=devinfo-settings ;;
-+    sm8650) OWN=devinfo-settings,park-display ;;
-+    sm8750) OWN=devinfo-settings,park-display OWN_FULL=sysfont ;;
-+    sm8250) SIGN=-v6 PVMFW=false OWN=devinfo-settings ;;
++    sm8550) OWN=devinfo-settings,park-display,sd-diagnostics ;;
++    sm8650) OWN=devinfo-settings,park-display,sd-diagnostics ;;
++    sm8750) OWN=devinfo-settings,park-display,sd-diagnostics OWN_FULL=sysfont ;;
++    sm8250) SIGN=-v6 PVMFW=false OWN=devinfo-settings,sd-diagnostics ;;
      *) echo "unknown chipset $1" >&2; usage ;;
    esac
  }

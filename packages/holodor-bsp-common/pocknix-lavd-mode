@@ -3,9 +3,11 @@
 #
 # The chosen mode persists across reboots in /var/lib/pocknix/lavd-mode;
 # pocknix-lavd.service launches through `pocknix-lavd-mode run`, which reads it
-# (default: autopilot). Setting a mode rewrites the file and restarts the service,
-# so the switch takes effect immediately — including mid-game (sched_ext swaps
-# schedulers live; tasks fall back to EEVDF for the moment scx_lavd is down).
+# (default: performance — fast-cores-first without idle core-compaction/cpuperf wake stalls,
+# while schedutil + cpuidle still drop idle cores to min clocks and ~91% C-state residency;
+# users can still switch to autopilot in Holodor Control). Setting a mode rewrites the file
+# and restarts the service, so the switch takes effect immediately — including mid-game
+# (sched_ext swaps schedulers live; tasks fall back to EEVDF for the moment scx_lavd is down).
 #
 #   pocknix-lavd-mode                # print the current mode
 #   pocknix-lavd-mode performance    # set a mode + restart the scheduler
@@ -13,12 +15,13 @@
 #   pocknix-lavd-mode toggle         # flip autopilot <-> performance
 #   pocknix-lavd-mode run            # (internal, used by the .service ExecStart)
 #
-# Modes (scx_lavd upstream): autopilot picks powersave/balanced/performance from
-# measured load; performance disables core compaction + prefers fast cores + high
-# clocks always. balanced/powersave are accepted too for manual experiments.
+# Modes (scx_lavd upstream): performance disables core compaction + prefers fast cores on
+# active bursts; autopilot picks powersave/balanced/performance from measured EWMA load.
+# balanced/powersave are accepted too for manual experiments.
 # Setting needs root (writes /var/lib + restarts a system unit).
 MODE_FILE=/var/lib/pocknix/lavd-mode
-DEFAULT=autopilot
+for _dc in /usr/lib/pocknix/device.conf /etc/pocknix/device.conf; do [ -r "${_dc}" ] && . "${_dc}"; done
+DEFAULT="${POCKNIX_LAVD_DEFAULT:-performance}"
 
 current() {
   m="$(cat "${MODE_FILE}" 2>/dev/null)"

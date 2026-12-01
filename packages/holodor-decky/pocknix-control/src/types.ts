@@ -2,6 +2,8 @@ export interface GameTweak {
   enabled?: boolean;
   name?: string;
   fexProfile?: string;
+  /** Per-game Turnip Vulkan driver variant ("", "winnative", "user:<name>"); "" = System default. */
+  turnipDriver?: string;
   /** Per-game power profile ("", "eco", "balanced", "performance", "max"); "" = System default. */
   powerProfile?: string;
   /** Audio buffer in ms (PULSE_LATENCY_MSEC exported by pocknix-proton-wrapper); "" = game default. */
@@ -26,6 +28,12 @@ export interface InstalledGame {
 export interface FexProfile {
   label: string;
   config?: Record<string, string>;
+}
+
+export interface TurnipDriver {
+  id: string;
+  label: string;
+  version?: string;
 }
 
 export interface GameRef {
@@ -60,8 +68,10 @@ export interface Config {
   canBootAndroid?: boolean;
   lavdMode: string;
   downloadInhibitMode: string;
+  oledIdleMode?: string;
   tweaks: Tweaks;
   fexProfiles: Record<string, FexProfile>;
+  turnipDrivers?: TurnipDriver[];
   installedGames: InstalledGame[];
   game?: GameRef | null;
   selectedGame?: GameRef | null;

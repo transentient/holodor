@@ -23,10 +23,10 @@
 # reset pkgrel=1, refresh sha512sums (upstream publishes .sha512sum next to each tarball).
 # Kernel note: CONFIG_NTSYNC=y on both SoCs already, wine's ntsync fast path just works.
 pkgname=proton-cachyos
-_srctag=11.0-20260702
+_srctag=11.0-20261015
 _build=slr
 pkgver=${_srctag//-/.}
-pkgrel=1
+pkgrel=2   # 2 (2026-11-06): update files/lib/wine/aarch64-windows/{libarm64ecfex,libwow64fex}.dll to FEX-2610 + FEX #6074 (4e1ad46b: keep guest loads whose value is unused so HotSpot C1 implicit null checks `cmp rax, [rdx]` and safepoint polls do not get elided by dead-flag elimination; fixes Slay the Spire / Java games under ARM64EC Proton).
 pkgdesc="CachyOS Proton (official ARM64 build) as a system Steam compatibility tool"
 arch=('aarch64')
 url="https://github.com/CachyOS/proton-cachyos"
@@ -37,10 +37,13 @@ depends=('bash' 'python' 'holodor-steam')
 options=('!strip' 'emptydirs')
 _dist="proton-cachyos-${_srctag}-${_build}-arm64"
 source=("https://github.com/CachyOS/proton-cachyos/releases/download/cachyos-${_srctag}-${_build}/${_dist}.tar.xz"
+        'FEXCore-2610-gn-5.tar.zst::https://github.com/GameNative/FEX/releases/download/gn-5/FEXCore-2610-gn-5.wcp'
         'compatibilitytool.vdf.in'
         'toolmanifest.vdf'
         'pocknix-proton')
-sha512sums=('07060c374dd24eb19fd184cd7b170bb79551a4039a76a2f6ab2cf4888bfd9ae3c32fb4a642cb24e62d03f9090bd5f2c07dc5cf882d6ef1981b755603e08bf69a'
+noextract=('FEXCore-2610-gn-5.tar.zst')
+sha512sums=('d61bfe4caae66d63c71bb1c84da326ca9af2d66f8c73dbcffe5fb58148ce950339984f84c4a3e3eead883b7f5d3aa7192d020ae413323c5e343dad851e65ed87'
+            '9a1ab04b22b8b336d1f843ab98e9dfdefb7f0ff0e68c1c53e0e79bc9d92dba4ab4efe6f9b2692588b1bc238c406ce5a0700d3e66e0936b8891ac2f2e0591bb40'
             'SKIP'
             'SKIP'
             'SKIP')
@@ -54,6 +57,12 @@ package() {
   local tooldir="usr/share/steam/compatibilitytools.d/${pkgname}"
   mkdir -p "${pkgdir}/${tooldir}"
   cp -a "${srcdir}/${_dist}/." "${pkgdir}/${tooldir}/"
+
+  # Overlay FEX-2610 + FEX #6074 (4e1ad46b) ARM64EC/WoW64 FEX DLLs into aarch64-windows.
+  mkdir -p "${srcdir}/fex-gn5"
+  LC_ALL=C bsdtar -xpf "${srcdir}/FEXCore-2610-gn-5.tar.zst" -C "${srcdir}/fex-gn5"
+  install -Dm755 "${srcdir}/fex-gn5/system32/libarm64ecfex.dll" "${pkgdir}/${tooldir}/files/lib/wine/aarch64-windows/libarm64ecfex.dll"
+  install -Dm755 "${srcdir}/fex-gn5/system32/libwow64fex.dll"   "${pkgdir}/${tooldir}/files/lib/wine/aarch64-windows/libwow64fex.dll"
 
   # Our vdfs OVER the tarball's (constant internal name; no require_tool_appid), and the
   # shim next to `proton` (toolmanifest commandline paths are relative to the tool dir).

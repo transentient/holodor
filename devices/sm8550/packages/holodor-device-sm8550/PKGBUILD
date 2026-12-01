@@ -4,8 +4,8 @@
 # installed devices (e.g. an internal-installed RP6) on their next pacman -Syu.
 pkgname=holodor-device-sm8550
 pkgver=0.2.0
-pkgrel=2
-pkgdesc="pocknix device metapackage: SM8550 family (Retroid Pocket Nova / RP6, AYN Odin 2 family)"
+pkgrel=3
+pkgdesc="Holodor device metapackage: SM8550 family (Retroid Pocket Nova / RP6, AYN Odin 2 family)"
 arch=('any')
 url="https://github.com/transentient/holodor"
 license=('GPL2')

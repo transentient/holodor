@@ -334,7 +334,7 @@ def sync_mount(mount_point: str, roms_dst: str) -> tuple[int, int]:
         dst_tool = os.path.join(mount_point, tool_name)
         if os.path.exists(dst_tool):
             continue
-        for src_dir in ("/usr/share/bootloader/rocknix_abl", "/boot/rocknix_abl"):
+        for src_dir in ("/usr/share/bootloader/holodor_abl", "/usr/share/bootloader/rocknix_abl", "/boot/holodor_abl", "/boot/rocknix_abl"):
             src_tool = os.path.join(src_dir, tool_name)
             if os.path.isfile(src_tool):
                 try:

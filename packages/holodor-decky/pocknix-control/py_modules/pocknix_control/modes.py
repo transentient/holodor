@@ -8,14 +8,17 @@ FAN_MODE_FILE = Path("/var/lib/pocknix/fan-mode")
 LAVD_MODE_FILE = Path("/var/lib/pocknix/lavd-mode")
 POWER_MODE_FILE = Path("/var/lib/pocknix/power-mode")
 DOWNLOAD_INHIBIT_FILE = Path("/var/lib/pocknix/download-inhibit-mode")
+OLED_IDLE_FILE = Path("/var/lib/pocknix/oled-idle-mode")
 
 FAN_DEFAULT = "quiet"   # curve names: built-in + user curves, see fan_curves.py
 LAVD_MODES = ("autopilot", "performance")
-LAVD_DEFAULT = "autopilot"
+LAVD_DEFAULT = "performance"
 POWER_MODES = ("eco", "balanced", "performance")
-POWER_DEFAULT = "performance"
+POWER_DEFAULT = "balanced"
 DOWNLOAD_INHIBIT_MODES = ("always", "plugged", "never")
 DOWNLOAD_INHIBIT_DEFAULT = "always"
+OLED_IDLE_MODES = ("default", "aggressive", "relaxed", "off")
+OLED_IDLE_DEFAULT = "default"
 
 
 def _read_mode(path, allowed, default):
@@ -59,6 +62,17 @@ def set_download_inhibit_mode(mode):
     atomically_write(DOWNLOAD_INHIBIT_FILE, mode + "\n", 0o644)
 
 
+def oled_idle_mode():
+    return _read_mode(OLED_IDLE_FILE, OLED_IDLE_MODES, OLED_IDLE_DEFAULT)
+
+
+def set_oled_idle_mode(mode):
+    if mode not in OLED_IDLE_MODES:
+        raise ValueError(f"unknown oled idle mode: {mode!r}")
+    # pocknix-powerd re-reads this file every rescan tick (5 s); no restart needed.
+    atomically_write(OLED_IDLE_FILE, mode + "\n", 0o644)
+
+
 def set_fan_mode(mode):
     from .fan_curves import valid_names
     if mode not in valid_names():
@@ -88,14 +102,8 @@ CHARGE_LIMITS = (80, 85, 90, 100)
 CHARGE_DEFAULT = 100
 
 
-def _battery_dir():
-    for p in sorted(Path("/sys/class/power_supply").glob("*")):
-        try:
-            if (p / "type").read_text().strip() == "Battery":
-                return p
-        except OSError:
-            continue
-    return Path("/sys/class/power_supply/battery")
+def _power_supplies():
+    return sorted(Path("/sys/class/power_supply").glob("*"))
 
 
 def charge_limit():
@@ -105,11 +113,14 @@ def charge_limit():
             return v
     except (OSError, ValueError):
         pass
-    try:
-        v = int((_battery_dir() / "charge_control_end_threshold").read_text().strip())
-    except (OSError, ValueError):
-        return CHARGE_DEFAULT
-    return v if v in CHARGE_LIMITS else CHARGE_DEFAULT
+    for p in _power_supplies():
+        try:
+            v = int((p / "charge_control_end_threshold").read_text().strip())
+            if v in CHARGE_LIMITS:
+                return v
+        except (OSError, ValueError):
+            continue
+    return CHARGE_DEFAULT
 
 
 def set_charge_limit(pct):
@@ -121,8 +132,10 @@ def set_charge_limit(pct):
 
 
 def can_bypass_charging():
-    batt = _battery_dir()
-    return (batt / "constant_charge_current").exists() or (batt / "input_current_limit").exists()
+    for p in _power_supplies():
+        if (p / "constant_charge_current").exists():
+            return True
+    return False
 
 
 def bypass_charging():

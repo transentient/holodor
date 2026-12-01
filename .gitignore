@@ -38,3 +38,5 @@ odin3-firmware-20251206/
 # commissioned-art delivery archives (filenames may contain personal info)
 /*.zip
 edl_config.json
+/scripts/holodor-apk-key.pem
+/stuff/

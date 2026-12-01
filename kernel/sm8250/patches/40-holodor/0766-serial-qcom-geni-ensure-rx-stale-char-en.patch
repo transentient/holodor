@@ -1,0 +1,33 @@
+From: Holodor <noreply@holodor.local>
+Subject: [PATCH] serial: qcom-geni: ensure UART_RX_STALE_CHAR_EN is set on port setup
+
+qcom_geni_serial_port_setup() programs SE_UART_RX_STALE_CNT but relies on
+the hardware reset default BIT(1) (UART_RX_STALE_CHAR_EN) remaining set in
+SE_UART_RX_TRANS_CFG (0x280). If boot firmware (such as OpenABL's GENI UART
+gamepad driver) cleared SE_UART_RX_TRANS_CFG before handing off to Linux,
+DMA RX never fires stale RX_EOT interrupts between small packets and waits
+for the full 2048-byte DMA buffer (~1 s at 115200 baud), breaking serdev
+gamepad drivers like retroid-pocket-gamepad.
+
+Explicitly ensure UART_RX_STALE_CHAR_EN (BIT(1)) is set during port setup.
+---
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -50,6 +50,7 @@
+ #define TX_STOP_BIT_LEN_2		2
+ 
+ /* SE_UART_RX_TRANS_CFG */
++#define UART_RX_STALE_CHAR_EN		BIT(1)
+ #define UART_RX_PAR_EN			BIT(4)
+ 
+ /* SE_UART_RX_WORD_LEN */
+@@ -1212,6 +1213,9 @@
+ 		return ret;
+ 
+ 	writel(rxstale, uport->membase + SE_UART_RX_STALE_CNT);
++	/* Ensure stale RX EOT is enabled even if bootloader cleared SE_UART_RX_TRANS_CFG. */
++	writel(readl(uport->membase + SE_UART_RX_TRANS_CFG) | UART_RX_STALE_CHAR_EN,
++	       uport->membase + SE_UART_RX_TRANS_CFG);
+ 
+ 	pin_swap = readl(uport->membase + SE_UART_IO_MACRO_CTRL);
+ 	if (port->rx_tx_swap) {

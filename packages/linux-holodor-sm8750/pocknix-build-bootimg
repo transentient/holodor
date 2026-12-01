@@ -32,19 +32,37 @@ cmdline="$(cat "$CMDLINE_FILE")"
 # makes every on-device rebuild self-healing, whichever medium it runs on.
 rootsrc="$(findmnt -nvo SOURCE / 2>/dev/null || true)"
 rootuuid="$(blkid -s PARTUUID -o value "$rootsrc" 2>/dev/null || true)"
+if [ -z "$rootuuid" ]; then
+  rootuuid="$(awk '$2 == "/" && $1 ~ /^PARTUUID=/ { sub(/^PARTUUID=/, "", $1); print $1 }' /etc/fstab 2>/dev/null | head -1)"
+fi
 if [ -n "$rootuuid" ]; then
   cmdline="$(printf '%s' "$cmdline" | sed -E "s@root=PART(LABEL|UUID)=[^ ]*@root=PARTUUID=${rootuuid}@")"
 fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
-gzip -cn /boot/Image > "$tmp/kernel.gz"
+gzip -cn /boot/Image > "$tmp/Image.gz"
+cp -f "$tmp/Image.gz" "$tmp/kernel.gz"
+mkdir -p "$tmp/dtbs"
 ndtb=0
+single_dtb=""
 for g in $DTB_GLOBS; do
-  for d in /boot/dtbs/$g; do [ -f "$d" ] || continue; cat "$d" >> "$tmp/kernel.gz"; ndtb=$((ndtb+1)); done
+  for d in /boot/dtbs/$g; do
+    [ -f "$d" ] || continue
+    cat "$d" >> "$tmp/kernel.gz"
+    cp -f "$d" "$tmp/dtbs/"
+    single_dtb="$(basename "$d")"
+    ndtb=$((ndtb+1))
+  done
 done
 if [ "$ndtb" -eq 0 ]; then
   echo "pocknix-build-bootimg: WARNING: no /boot/dtbs match '$DTB_GLOBS' — appending every dtb instead"
-  for d in /boot/dtbs/*.dtb; do [ -f "$d" ] || continue; cat "$d" >> "$tmp/kernel.gz"; ndtb=$((ndtb+1)); done
+  for d in /boot/dtbs/*.dtb; do
+    [ -f "$d" ] || continue
+    cat "$d" >> "$tmp/kernel.gz"
+    cp -f "$d" "$tmp/dtbs/"
+    single_dtb="$(basename "$d")"
+    ndtb=$((ndtb+1))
+  done
 fi
 [ "$ndtb" -gt 0 ] || { echo "pocknix-build-bootimg: no dtb under /boot/dtbs — refusing to write a KERNEL the ABL cannot boot"; exit 1; }
 # Boot-critical GPU firmware initramfs: the built-in adreno driver requests its SQE microcode
@@ -80,7 +98,36 @@ python3 "$MKBOOTIMG" \
 # run rotated the first run's output into KERNEL.bak and the pre-update KERNEL was gone. If what
 # we just built is byte-identical to what is on /flash, there is nothing to deploy and the
 # rollback copy stays as it is.
+write_bls_and_logo() {
+  local krel
+  krel="$(cat /usr/lib/pocknix/kernelrelease 2>/dev/null || uname -r)"
+  mount -o remount,rw "$FLASH" 2>/dev/null || true
+  cp -f "$tmp/Image.gz" "$FLASH/Image.gz.new" && mv -f "$FLASH/Image.gz.new" "$FLASH/Image.gz"
+  cp -f "$tmp/ramdisk" "$FLASH/initrd.img.new" && mv -f "$FLASH/initrd.img.new" "$FLASH/initrd.img"
+  mkdir -p "$FLASH/dtbs"
+  rm -f "$FLASH/dtbs"/*.dtb 2>/dev/null || true
+  cp -f "$tmp/dtbs"/*.dtb "$FLASH/dtbs/"
+  mkdir -p "$FLASH/loader/entries"
+  cat > "$FLASH/loader/loader.conf" <<EOF
+default holodor.conf
+EOF
+  {
+    echo "title Holodor OS"
+    echo "version ${krel}"
+    echo "linux /Image.gz"
+    echo "initrd /initrd.img"
+    [ "$ndtb" -eq 1 ] && [ -n "$single_dtb" ] && echo "devicetree /dtbs/${single_dtb}"
+    echo "options ${cmdline}"
+  } > "$FLASH/loader/entries/holodor.conf"
+  if [ -f /usr/share/holodor/splash.bmp ]; then
+    mkdir -p "$FLASH/logo"
+    cp -f /usr/share/holodor/splash.bmp "$FLASH/logo/splash.bmp"
+  fi
+}
+
 if [ -f "$FLASH/KERNEL" ] && cmp -s "$tmp/KERNEL" "$FLASH/KERNEL"; then
+  write_bls_and_logo
+  sync
   echo "pocknix-build-bootimg: $FLASH/KERNEL already matches this kernel ($ndtb dtb(s)) — nothing to do, KERNEL.bak untouched"
   exit 0
 fi
@@ -90,5 +137,6 @@ cp -f "$tmp/KERNEL" "$FLASH/KERNEL.new"
 sync
 mv -f "$FLASH/KERNEL.new" "$FLASH/KERNEL"
 ( cd "$FLASH" && md5sum KERNEL > KERNEL.md5.new && mv -f KERNEL.md5.new KERNEL.md5 )
+write_bls_and_logo
 sync
 echo "pocknix-build-bootimg: rebuilt $FLASH/KERNEL (kernel $(cat /usr/lib/pocknix/kernelrelease 2>/dev/null || echo '?'), $ndtb dtb(s), $(du -h "$FLASH/KERNEL" | cut -f1); KERNEL.bak kept)"

@@ -4,6 +4,7 @@
 # It resolves POCKNIX_ROOT, loads config/pocknix.conf, and defines utilities.
 
 set -euo pipefail
+export LC_ALL=C
 
 # --- locate project root (parent of scripts/) ------------------------------
 _lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +48,13 @@ source "${POCKNIX_ROOT}/config/tuning/${SOC}.conf"
 # SoC-neutral downloads, the rootfs is wiped by bootstrap.sh on every build.)
 : "${KERNEL_BUILD_DIR:=${BUILD_DIR}/kernel/${SOC}}"
 : "${IMAGE_DIR:=${BUILD_DIR}/image/${SOC}}"
+if [ -z "${ROOTFS_DIR:-}" ]; then
+  if [ -d "${BUILD_DIR}/rootfs.${SOC}" ]; then
+    ROOTFS_DIR="${BUILD_DIR}/rootfs.${SOC}"
+  else
+    ROOTFS_DIR="${BUILD_DIR}/rootfs"
+  fi
+fi
 
 # --- logging ---------------------------------------------------------------
 _c_blue=$'\033[1;34m'; _c_grn=$'\033[1;32m'; _c_yel=$'\033[1;33m'

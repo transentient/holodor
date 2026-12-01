@@ -1,15 +1,18 @@
 #!/bin/sh
 # 002-audio-quiesce (post) — restore WCD939x SoundWire power/control="on" (for
 # MBHC headphone jack detection while awake), restore ASoC/SoundWire autosuspend
-# timers, un-suspend the hardware ALSA sinks/sources, and unload the temporary
-# null sink created by 002-audio-quiesce (pre).
+# timers, and unpark hardware ALSA sinks / unload pocknix_sleep_null synchronously
+# via setpriv (~30 ms) BEFORE systemd-suspend.service finishes and BEFORE
+# systemd-logind emits PrepareForSleep(false) to Steam.
 
 state=/run/pocknix-audio-quiesce-state
+prev_file=/run/pocknix-audio-prev-default
 mod_id=""
 prev_default=""
 if [ -f "${state}" ]; then
   mod_id=$(sed -n 's/^mod_id=//p' "${state}" 2>/dev/null)
   prev_default=$(sed -n 's/^prev_default=//p' "${state}" 2>/dev/null)
+  [ -z "${prev_default}" ] && [ -f "${prev_file}" ] && prev_default=$(head -n 1 "${prev_file}" 2>/dev/null)
   [ -z "${mod_id}" ] && [ -z "${prev_default}" ] && mod_id=$(head -n 1 "${state}" 2>/dev/null)
   rm -f "${state}"
 fi
@@ -30,24 +33,15 @@ done
 uid=$(id -u deck 2>/dev/null || echo 1001)
 rdir="/run/user/${uid}"
 if [ -S "${rdir}/pulse/native" ]; then
-  for s in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound/{print $2}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl suspend-sink "${s}" 0 2>/dev/null || true
-  done
-  for src in $(runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-    timeout 2 pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl suspend-source "${src}" 0 2>/dev/null || true
-  done
-  if [ -n "${prev_default}" ] && [ "${prev_default}" != "pocknix_sleep_null" ]; then
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl set-default-sink "${prev_default}" 2>/dev/null || true
+  systemctl --no-block stop pocknix-audio-unpark.service 2>/dev/null || true
+  if /usr/lib/pocknix/pocknix-audio-unpark \
+    "${rdir}" "${prev_default}" "${mod_id}" "${prev_file}" --immediate 2>/dev/null; then
+    echo "002-audio-quiesce: restored SoundWire MBHC + synchronous post-wake unpark complete (mod=${mod_id:-none})" >/dev/kmsg 2>/dev/null || true
+  else
+    systemd-run -q --collect --unit=pocknix-audio-unpark \
+      /usr/lib/pocknix/pocknix-audio-unpark \
+      "${rdir}" "${prev_default}" "${mod_id}" "${prev_file}" 2>/dev/null || true
+    echo "002-audio-quiesce: restored SoundWire MBHC + fallback async unpark scheduled (mod=${mod_id:-none})" >/dev/kmsg 2>/dev/null || true
   fi
-  if [ -n "${mod_id}" ]; then
-    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" \
-      timeout 2 pactl unload-module "${mod_id}" 2>/dev/null || true
-  fi
-  echo "002-audio-quiesce: restored sinks and SoundWire MBHC power/control (mod=${mod_id:-none})" >/dev/kmsg 2>/dev/null || true
 fi
 exit 0

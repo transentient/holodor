@@ -5,7 +5,7 @@
 # (readable on macOS). Runs once at boot via pocknix-diag.service.
 OUT=/var/log/pocknix-diag.txt
 {
-  echo "=== pocknix first-boot diagnostic ==="
+  echo "=== Holodor first-boot diagnostic ==="
   date
   printf '\n## uname\n';        uname -a
   printf '\n## /proc/version\n'; cat /proc/version
@@ -101,12 +101,12 @@ OUT=/var/log/pocknix-diag.txt
 
 # Copy onto the FAT boot partition (readable on macOS too).
 if findmnt -rn /flash >/dev/null 2>&1; then
-  cp "$OUT" /flash/pocknix-diag.txt.tmp 2>/dev/null && mv -f /flash/pocknix-diag.txt.tmp /flash/pocknix-diag.txt 2>/dev/null || true
+  cp "$OUT" /flash/holodor-diag.txt.tmp 2>/dev/null && mv -f /flash/holodor-diag.txt.tmp /flash/holodor-diag.txt 2>/dev/null || true
   sync
 else
   mp=$(mktemp -d)
-  if mount /dev/disk/by-partlabel/system "$mp" 2>/dev/null || mount -L ROCKNIX "$mp" 2>/dev/null; then
-    cp "$OUT" "$mp/pocknix-diag.txt.tmp" 2>/dev/null && mv -f "$mp/pocknix-diag.txt.tmp" "$mp/pocknix-diag.txt" 2>/dev/null || true
+  if mount /dev/disk/by-partlabel/system "$mp" 2>/dev/null || mount -L HOLODOR "$mp" 2>/dev/null || mount -L ROCKNIX "$mp" 2>/dev/null; then
+    cp "$OUT" "$mp/holodor-diag.txt.tmp" 2>/dev/null && mv -f "$mp/holodor-diag.txt.tmp" "$mp/holodor-diag.txt" 2>/dev/null || true
     sync
     umount "$mp" 2>/dev/null || true
   fi

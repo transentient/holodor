@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Pocknix Updater
-Comment=Download and install Pocknix system updates
+Name=Holodor Updater
+Comment=Download and install Holodor system updates
 Exec=konsole -e /usr/local/bin/pocknix-update
 TryExec=/usr/local/bin/pocknix-update
 Icon=system-software-update

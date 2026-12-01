@@ -1,0 +1,96 @@
+#!/bin/sh
+# pocknix-audio-unpark — post-resume helper invoked synchronously (--immediate)
+# by sleep.d/post/002-audio-quiesce (before PrepareForSleep(false) fires), with
+# async transient-unit fallback if PipeWire is ever temporarily unresponsive.
+#
+# Uses setpriv --reuid/--regid/--init-groups (~12-35 ms, zero PAM / pam_lastlog2
+# SQLite lock contention) instead of runuser PAM sessions.
+
+rdir="$1"
+prev_default="$2"
+mod_id="$3"
+prev_file="$4"
+mode="$5"
+
+uid=$(id -u deck 2>/dev/null || echo 1001)
+gid=$(id -g deck 2>/dev/null || echo "${uid}")
+tmo=4
+
+if [ "${mode}" = "--immediate" ]; then
+  tmo=2
+else
+  i=0
+  while [ "${i}" -lt 30 ]; do
+    st=$(systemctl show -P ActiveState systemd-suspend.service 2>/dev/null || echo inactive)
+    if [ "${st}" != "activating" ] && [ "${st}" != "active" ]; then
+      break
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+fi
+
+as_deck() {
+  if command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid="${uid}" --regid="${gid}" --init-groups \
+      env HOME=/home/deck USER=deck LOGNAME=deck XDG_RUNTIME_DIR="${rdir}" "$@"
+  else
+    runuser -u deck -- env XDG_RUNTIME_DIR="${rdir}" "$@"
+  fi
+}
+
+rc=0
+if [ -S "${rdir}/pulse/native" ]; then
+  as_deck timeout -k 1 "${tmo}" /bin/sh -s "${prev_default}" "${mod_id}" << 'EOF' || rc=$?
+prev_default="$1"
+mod_id="$2"
+
+sinks_short=$(pactl list sinks short 2>/dev/null || true)
+for s in $(printf '%s\n' "${sinks_short}" | awk '/alsa_output\.platform-sound/{print $2}'); do
+  pactl suspend-sink "${s}" 0 2>/dev/null || true
+done
+
+for src in $(pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
+  pactl suspend-source "${src}" 0 2>/dev/null || true
+done
+
+target_sink=""
+if [ -n "${prev_default}" ] && [ "${prev_default}" != "pocknix_sleep_null" ]; then
+  if printf '%s\n' "${sinks_short}" | awk -v s="${prev_default}" '$2 == s { found=1; exit } END { exit !found }'; then
+    target_sink="${prev_default}"
+  fi
+fi
+if [ -z "${target_sink}" ]; then
+  target_sink=$(printf '%s\n' "${sinks_short}" | awk '$2 ~ /^alsa_output\.platform-sound/ { print $2; exit }')
+fi
+if [ -n "${target_sink}" ]; then
+  pactl set-default-sink "${target_sink}" 2>/dev/null || true
+fi
+
+if [ -n "${mod_id}" ]; then
+  pactl unload-module "${mod_id}" 2>/dev/null || true
+fi
+for u in $(pactl list modules short 2>/dev/null | awk '/sink_name=pocknix_sleep_null/{print $1}'); do
+  pactl unload-module "${u}" 2>/dev/null || true
+done
+
+for nid in $(pw-metadata 2>/dev/null | awk '
+  /target\.(object|node)/ && /pocknix_sleep_null/ {
+    for (i = 1; i <= NF; i++) {
+      if ($i ~ /^id:[0-9]+$/) {
+        sub(/^id:/, "", $i)
+        print $i
+      }
+    }
+  }
+'); do
+  pw-metadata -d "${nid}" target.object >/dev/null 2>&1 || true
+  pw-metadata -d "${nid}" target.node >/dev/null 2>&1 || true
+done
+EOF
+fi
+
+if [ "${rc}" -eq 0 ]; then
+  rm -f "${prev_file}"
+fi
+exit "${rc}"
