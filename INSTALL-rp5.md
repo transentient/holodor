@@ -48,17 +48,17 @@ This flashes the Holodor bootloader (based on OpenABL) for the RP5 (the SM8250 b
     * The script runner reports success even when it failed. Check: the `holodor_abl` folder on the SD card must now contain `abl_a.img` and `abl_b.img` (about 1 MB each).
     * Copy those two files to your PC. There is nowhere to download a stock RP5 bootloader.
 6. Flash the new bootloader: **Run script as Root** > `flash_abl.sh`. The script checks that it is running on an SM8250 device and stops with a message if it is not. You can also optionally tap `BootHolodor.apk` inside `holodor_abl` in the Files app to install a one-tap **Holodor** launcher icon in Android.
-7. Power off the RP5 (hold Power, choose Power off, wait ten seconds). Hold **Volume Up** and press **Power**. A graphical boot menu appears (navigate with the D-Pad and A/B buttons, or Volume keys and Power; note that **Volume Down** + **Power** enters Fastboot rescue mode). If Android boots instead, repeat step 6.
+7. Power off the RP5 (hold Power, choose Power off, wait ten seconds). Hold **Volume Down** and press **Power** (or tap the **Holodor** app in Android). A graphical boot menu appears (navigate with the D-Pad or Volume keys, and confirm with Power). If Android boots instead, repeat step 6.
 8. In the boot menu, open **System Stats**. If it lists your SD card, the card works. If it says no card is inserted, repeat Part I with a different card.
 9. In the boot menu, find the **device model** setting and pick the entry that matches your screen: **Retroid Pocket 5** or **Retroid Pocket 5 Visionox**. If the screen stays black after the boot logo in Part III, you picked the other one; come back and switch.
 
-*Switching between Holodor and Android later: in Steam, open **Steam menu** > **Power** > **Boot to Android**. From Android, tap the **Holodor** app (from `BootHolodor.apk`) or hold **Volume Up** while powering on to open the boot menu.*
+*Switching between Holodor and Android later: in Steam, open **Steam menu** > **Power** > **Boot to Android**. From Android, tap the **Holodor** app (from `BootHolodor.apk`) or hold **Volume Down** while powering on to open the boot menu.*
 
 ---
 
 ## Part III - First boot of the Retroid Pocket 5 from the SD card
 
-1. Tap the **Holodor** app in Android, or hold **Volume Up** and press **Power** to open the boot menu, set the boot mode to **Linux** and the boot source to **SD card**, and start.
+1. Tap the **Holodor** app in Android, or hold **Volume Down** and press **Power** to open the boot menu, set the boot mode to **Linux** and the boot source to **SD card**, and start.
 2. After the boot logo, the screen goes dark briefly while Holodor expands the file system on the card. Let it finish.
 3. The device needs an internet connection on first boot to download Steam:
     * **On-screen Wi-Fi picker (Easiest):** Just boot! Right after the boot animation, Holodor opens a controller-friendly Wi-Fi screen with an on-screen keyboard so you can pick your network and type your password directly on the RP5.

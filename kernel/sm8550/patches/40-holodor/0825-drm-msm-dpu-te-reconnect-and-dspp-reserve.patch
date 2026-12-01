@@ -1,0 +1,115 @@
+From: Holodor <dev@holodor.org>
+Subject: [PATCH] drm/msm/dpu: reconnect TE on cmd enable, pre-reserve CRTC 0 DSPP, and zero fbdev
+
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c	2026-11-17 00:19:57.554012245 +0900
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c	2026-12-02 01:30:07.785087396 +0900
+@@ -212,6 +212,7 @@
+ 	}
+ 
+ 	atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
++	atomic_set(&phys_enc->pending_ctlstart_cnt, 0);
+ 
+ 	/* request a ctl reset before the next kickoff */
+ 	phys_enc->enable_state = DPU_ENC_ERR_NEEDS_HW_RESET;
+@@ -456,6 +457,9 @@
+ 	return false;
+ }
+ 
++static void _dpu_encoder_phys_cmd_connect_te(
++		struct dpu_encoder_phys *phys_enc, bool enable);
++
+ static void dpu_encoder_phys_cmd_enable_helper(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -472,6 +476,7 @@
+ 	dpu_encoder_helper_split_config(phys_enc, phys_enc->hw_intf->idx);
+ 
+ 	_dpu_encoder_phys_cmd_pingpong_config(phys_enc);
++	_dpu_encoder_phys_cmd_connect_te(phys_enc, true);
+ 
+ 	ctl = phys_enc->hw_ctl;
+ 	ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+@@ -663,6 +668,7 @@
+ 			&wait_info);
+ 	if (ret == -ETIMEDOUT) {
+ 		DPU_ERROR_CMDENC(cmd_enc, "ctl start interrupt wait failed\n");
++		atomic_set(&phys_enc->pending_ctlstart_cnt, 0);
+ 		ret = -EINVAL;
+ 	} else if (!ret)
+ 		ret = 0;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c	2026-11-17 00:19:57.555764927 +0900
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c	2026-12-02 01:30:07.785183540 +0900
+@@ -1436,7 +1436,8 @@
+ 	else
+ 		topology.num_lm = 1;
+ 
+-	if (crtc_state->ctm || crtc_state->gamma_lut)
++	if (crtc_state->ctm || crtc_state->gamma_lut ||
++	    (crtc->index == 0 && dpu_kms->catalog->dspp_count >= topology.num_lm))
+ 		topology.num_dspp = topology.num_lm;
+ 
+ 	return topology;
+@@ -1521,11 +1522,19 @@
+ {
+ 	struct drm_encoder *drm_enc;
+ 	struct drm_crtc *crtc = new_crtc_state->crtc;
++	struct dpu_crtc_state *old_cstate = to_dpu_crtc_state(old_crtc_state);
+ 	bool clone_mode_enabled = drm_crtc_in_clone_mode(old_crtc_state);
+ 	bool clone_mode_requested = drm_crtc_in_clone_mode(new_crtc_state);
++	bool has_dspp = old_cstate->num_mixers && old_cstate->mixers[0].hw_dspp;
+ 
+ 	DRM_DEBUG_ATOMIC("%d\n", crtc->base.id);
+ 
++	if (((old_crtc_state->ctm && !new_crtc_state->ctm) ||
++	     (!old_crtc_state->ctm && new_crtc_state->ctm)) && !has_dspp) {
++		new_crtc_state->mode_changed = true;
++		new_crtc_state->state->allow_modeset = true;
++	}
++
+ 	/* there might be cases where encoder needs a modeset too */
+ 	drm_for_each_encoder_mask(drm_enc, crtc->dev, new_crtc_state->encoder_mask) {
+ 		if (dpu_encoder_needs_modeset(drm_enc, new_crtc_state->state))
+--- a/drivers/gpu/drm/msm/msm_atomic.c	2026-06-27 19:08:18.000000000 +0900
++++ b/drivers/gpu/drm/msm/msm_atomic.c	2026-12-02 01:30:07.785228145 +0900
+@@ -185,22 +185,7 @@
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+ 	struct msm_kms *kms = priv->kms;
+-	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+-	struct drm_crtc *crtc;
+-	int i, ret = 0;
+-
+-	/*
+-	 * FIXME: stop setting allow_modeset and move this check to the DPU
+-	 * driver.
+-	 */
+-	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state,
+-				      new_crtc_state, i) {
+-		if ((old_crtc_state->ctm && !new_crtc_state->ctm) ||
+-		    (!old_crtc_state->ctm && new_crtc_state->ctm)) {
+-			new_crtc_state->mode_changed = true;
+-			state->allow_modeset = true;
+-		}
+-	}
++	int ret = 0;
+ 
+ 	if (kms && kms->funcs && kms->funcs->check_mode_changed)
+ 		ret = kms->funcs->check_mode_changed(kms, state);
+--- a/drivers/gpu/drm/msm/msm_fbdev.c	2026-06-27 19:08:18.000000000 +0900
++++ b/drivers/gpu/drm/msm/msm_fbdev.c	2026-12-02 01:30:07.785252576 +0900
+@@ -134,12 +134,14 @@
+ 	fbi->fbops = &msm_fb_ops;
+ 
+ 	drm_fb_helper_fill_info(fbi, helper, sizes);
++	fbi->flags |= FBINFO_VIRTFB;
+ 
+ 	fbi->screen_buffer = msm_gem_get_vaddr(bo);
+ 	if (IS_ERR(fbi->screen_buffer)) {
+ 		ret = PTR_ERR(fbi->screen_buffer);
+ 		goto fail;
+ 	}
++	memset(fbi->screen_buffer, 0, bo->size);
+ 	fbi->screen_size = bo->size;
+ 	fbi->fix.smem_start = paddr;
+ 	fbi->fix.smem_len = bo->size;

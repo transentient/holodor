@@ -50,8 +50,18 @@ case "${ROTATE}" in
 esac
 MODE_W="${POCKNIX_PANEL_W:-1080}"
 MODE_H="${POCKNIX_PANEL_H:-1920}"
-if [ "${POCKNIX_GAMESCOPE_REFRESH_DEFAULT_LOWEST:-0}" = "1" ]; then
-  MODE_HZ_MHZ=60000
+if [ -n "${POCKNIX_DESKTOP_REFRESH_MHZ:-}" ]; then
+  MODE_HZ_MHZ="${POCKNIX_DESKTOP_REFRESH_MHZ}"
+elif [ "${POCKNIX_GAMESCOPE_REFRESH_DEFAULT_LOWEST:-0}" = "1" ]; then
+  _mode_cnt=0
+  for _mf in /sys/class/drm/card*-"${OUTPUT}"/modes; do
+    [ -r "${_mf}" ] && _mode_cnt="$(wc -l < "${_mf}" 2>/dev/null || echo 0)" && break
+  done
+  if [ "${_mode_cnt:-0}" -eq 1 ] && [ "${POCKNIX_PANEL_REFRESH:-60}" = "60" ]; then
+    MODE_HZ_MHZ=120000
+  else
+    MODE_HZ_MHZ=60000
+  fi
 else
   MODE_HZ_MHZ="$(( ${POCKNIX_PANEL_REFRESH:-60} * 1000 ))"
 fi

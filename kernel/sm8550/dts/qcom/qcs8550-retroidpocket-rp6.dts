@@ -22,6 +22,7 @@
 
 		gpio = <&tlmm 70 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		regulator-boot-on;
 	};
 
 	vdd_disp_2v8: vdd-disp-2v8-regulator {
@@ -33,6 +34,7 @@
 
 		gpio = <&tlmm 143 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		regulator-boot-on;
 	};
 
 	ts_avdd_3v0: regulator-ts-avdd-3v0 {

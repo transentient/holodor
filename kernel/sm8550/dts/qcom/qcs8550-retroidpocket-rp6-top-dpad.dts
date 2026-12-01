@@ -9,6 +9,7 @@
 
 / {
 	model = "Retroid Pocket 6 TOP-DPAD";
+	compatible = "retroidpocket,rp6-top-dpad", "retroidpocket,rp6", "qcom,qcs8550", "qcom,sm8550";
 };
 
 &gamepad {

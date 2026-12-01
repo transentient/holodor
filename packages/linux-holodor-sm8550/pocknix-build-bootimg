@@ -13,7 +13,7 @@ FLASH="${FLASH:-/flash}"
 MKBOOTIMG=/usr/lib/pocknix/mkbootimg/mkbootimg.py
 CMDLINE_FILE=/usr/lib/pocknix/kernel-cmdline
 DTB_GLOBS="${POCKNIX_BOOTIMG_DTB_GLOBS:-qcs8550-retroidpocket-*.dtb qcs8550-ayn-*.dtb}"
-FW_FILES="qcom/a740_sqe.fw qcom/gmu_gen70200.bin qcom/sm8550/a740_zap.mbn"
+FW_FILES="qcom/a740_sqe.fw qcom/gmu_gen70200.bin qcom/sm8550/a740_zap.mbn regulatory.db regulatory.db.p7s"
 
 [ -f /boot/Image ] || { echo "pocknix-build-bootimg: no /boot/Image — nothing to do"; exit 0; }
 [ -f "$MKBOOTIMG" ] && [ -f "$CMDLINE_FILE" ] || { echo "pocknix-build-bootimg: mkbootimg/cmdline missing"; exit 0; }

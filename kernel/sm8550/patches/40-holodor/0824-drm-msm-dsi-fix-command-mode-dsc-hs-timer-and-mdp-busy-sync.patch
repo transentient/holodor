@@ -1,0 +1,277 @@
+From: Holodor <dev@holodor.org>
+Subject: [PATCH] drm/msm/dsi: fix command-mode DSC HS timer, MDP busy sync, OPP vote, and 7nm PHY PLL bias
+
+---
+--- a/drivers/gpu/drm/msm/dsi/dsi_cfg.c	2026-12-02 01:55:25.662645911 +0900
++++ b/drivers/gpu/drm/msm/dsi/dsi_cfg.c	2026-12-02 01:30:52.251111432 +0900
+@@ -176,7 +176,7 @@
+ };
+ 
+ static const struct regulator_bulk_data sm8550_dsi_regulators[] = {
+-	{ .supply = "vdda", .init_load_uA = 16800 },	/* 1.2 V */
++	{ .supply = "vdda", .init_load_uA = 30000 },	/* 1.2 V */
+ };
+ 
+ static const struct msm_dsi_config sm8550_dsi_cfg = {
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-12-02 01:55:25.662816523 +0900
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-12-02 01:55:25.663555312 +0900
+@@ -549,8 +549,9 @@
+ 
+ void dsi_link_clk_disable_6g(struct msm_dsi_host *msm_host)
+ {
+-	/* Drop the performance state vote */
+-	dev_pm_opp_set_rate(&msm_host->pdev->dev, 0);
++	/* Drop the performance state vote only when powering off the DSI host */
++	if (!msm_host->power_on)
++		dev_pm_opp_set_rate(&msm_host->pdev->dev, 0);
+ 	clk_disable_unprepare(msm_host->esc_clk);
+ 	clk_disable_unprepare(msm_host->pixel_clk);
+ 	clk_disable_unprepare(msm_host->byte_intf_clk);
+@@ -732,6 +733,7 @@
+ 
+ 	spin_lock_irqsave(&msm_host->intr_lock, flags);
+ 	intr = dsi_read(msm_host, REG_DSI_INTR_CTRL);
++	intr &= 0xaaaaaaaa;
+ 
+ 	if (enable)
+ 		intr |= mask;
+@@ -890,6 +892,10 @@
+ 		data |= DSI_EOT_PACKET_CTRL_TX_EOT_APPEND;
+ 	dsi_write(msm_host, REG_DSI_EOT_PACKET_CTRL, data);
+ 
++	dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL,
++		  DSI_HS_TIMER_CTRL_TIMER_RESOLUTION(4) |
++		  DSI_HS_TIMER_CTRL_HS_TX_TO(0xffff));
++
+ 	/* allow only ack-err-status to generate interrupt */
+ 	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x13ff3fe0);
+ 
+@@ -1171,7 +1177,6 @@
+ 			dsi_ctrl |= DSI_CTRL_VID_MODE_EN;
+ 		} else {		/* command mode */
+ 			dsi_ctrl |= DSI_CTRL_CMD_MODE_EN;
+-			dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_MDP_DONE, 1);
+ 		}
+ 		dsi_ctrl |= DSI_CTRL_ENABLE;
+ 	}
+@@ -1235,6 +1240,46 @@
+ 	}
+ }
+ 
++static void dsi_wait4cmd_mdp_busy(struct msm_dsi_host *msm_host)
++{
++	unsigned long ret;
++	u32 data;
++	int spin;
++
++	if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
++		return;
++
++	if (!msm_host->power_on || !msm_host->enabled)
++		return;
++
++	data = dsi_read(msm_host, REG_DSI_STATUS0);
++	if (!(data & (DSI_STATUS0_CMD_MODE_MDP_BUSY | DSI_STATUS0_DSI_BUSY)))
++		return;
++
++	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_MDP_DONE, 1);
++	reinit_completion(&msm_host->video_comp);
++
++	data = dsi_read(msm_host, REG_DSI_STATUS0);
++	if (data & DSI_STATUS0_CMD_MODE_MDP_BUSY) {
++		ret = wait_for_completion_timeout(&msm_host->video_comp,
++						  msecs_to_jiffies(35));
++		if (ret == 0)
++			DRM_DEV_DEBUG(&msm_host->pdev->dev,
++				      "wait for cmd mdp done timed out\n");
++	}
++
++	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_MDP_DONE, 0);
++
++	for (spin = 0; spin < 200; spin++) {
++		data = dsi_read(msm_host, REG_DSI_STATUS0);
++		if (!(data & (DSI_STATUS0_CMD_MODE_MDP_BUSY |
++			      DSI_STATUS0_DSI_BUSY)))
++			break;
++		udelay(10);
++	}
++	usleep_range(100, 200);
++}
++
+ int dsi_tx_buf_alloc_6g(struct msm_dsi_host *msm_host, int size)
+ {
+ 	struct drm_device *dev = msm_host->dev;
+@@ -1451,6 +1496,7 @@
+ 	reinit_completion(&msm_host->dma_comp);
+ 
+ 	dsi_wait4video_eng_busy(msm_host);
++	dsi_wait4cmd_mdp_busy(msm_host);
+ 
+ 	triggered = msm_dsi_manager_cmd_xfer_trigger(
+ 						msm_host->id, dma_base, len);
+@@ -1458,10 +1504,15 @@
+ 		ret = wait_for_completion_timeout(&msm_host->dma_comp,
+ 					msecs_to_jiffies(200));
+ 		DBG("ret=%d", ret);
+-		if (ret == 0)
++		if (ret == 0) {
++			u32 phy_err = dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR);
++			if (phy_err)
++				dsi_write(msm_host, REG_DSI_DLN0_PHY_ERR, phy_err);
++			dsi_sw_reset(msm_host);
+ 			ret = -ETIMEDOUT;
+-		else
++		} else {
+ 			ret = len;
++		}
+ 	} else {
+ 		ret = len;
+ 	}
+@@ -1601,6 +1652,7 @@
+ 
+ 	if (status) {
+ 		dsi_write(msm_host, REG_DSI_TIMEOUT_STATUS, status);
++		dsi_write(msm_host, REG_DSI_TIMEOUT_STATUS, 0);
+ 		msm_host->err_work_state |= DSI_ERR_STATE_TIMEOUT;
+ 	}
+ }
+@@ -1611,12 +1663,9 @@
+ 
+ 	status = dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR);
+ 
+-	if (status & (DSI_DLN0_PHY_ERR_DLN0_ERR_ESC |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_SYNC_ESC |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_CONTROL |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_CONTENTION_LP0 |
+-			DSI_DLN0_PHY_ERR_DLN0_ERR_CONTENTION_LP1)) {
++	if (status & 0x000fffff) {
+ 		dsi_write(msm_host, REG_DSI_DLN0_PHY_ERR, status);
++		dsi_write(msm_host, REG_DSI_DLN0_PHY_ERR, 0);
+ 		msm_host->err_work_state |= DSI_ERR_STATE_DLN0_PHY;
+ 	}
+ }
+@@ -1696,7 +1745,7 @@
+ 	if (isr & DSI_IRQ_ERROR)
+ 		dsi_error(msm_host);
+ 
+-	if (isr & DSI_IRQ_VIDEO_DONE)
++	if (isr & (DSI_IRQ_VIDEO_DONE | DSI_IRQ_CMD_MDP_DONE))
+ 		complete(&msm_host->video_comp);
+ 
+ 	if (isr & DSI_IRQ_CMD_DMA_DONE)
+@@ -2170,8 +2219,10 @@
+ 	 * mdp clock need to be enabled to receive dsi interrupt
+ 	 */
+ 	pm_runtime_get_sync(&msm_host->pdev->dev);
+-	cfg_hnd->ops->link_clk_set_rate(msm_host);
++	if (!msm_host->power_on)
++		cfg_hnd->ops->link_clk_set_rate(msm_host);
+ 	cfg_hnd->ops->link_clk_enable(msm_host);
++	dsi_wait4cmd_mdp_busy(msm_host);
+ 
+ 	/* TODO: vote for bus bandwidth */
+ 
+@@ -2179,10 +2230,12 @@
+ 		dsi_set_tx_power_mode(0, msm_host);
+ 
+ 	msm_host->dma_cmd_ctrl_restore = dsi_read(msm_host, REG_DSI_CTRL);
+-	dsi_write(msm_host, REG_DSI_CTRL,
+-		msm_host->dma_cmd_ctrl_restore |
+-		DSI_CTRL_CMD_MODE_EN |
+-		DSI_CTRL_ENABLE);
++	if ((msm_host->dma_cmd_ctrl_restore & (DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE)) !=
++	    (DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE))
++		dsi_write(msm_host, REG_DSI_CTRL,
++			  msm_host->dma_cmd_ctrl_restore |
++			  DSI_CTRL_CMD_MODE_EN |
++			  DSI_CTRL_ENABLE);
+ 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 1);
+ 
+ 	return 0;
+@@ -2195,7 +2248,9 @@
+ 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+ 
+ 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 0);
+-	dsi_write(msm_host, REG_DSI_CTRL, msm_host->dma_cmd_ctrl_restore);
++	if ((msm_host->dma_cmd_ctrl_restore & (DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE)) !=
++	    (DSI_CTRL_CMD_MODE_EN | DSI_CTRL_ENABLE))
++		dsi_write(msm_host, REG_DSI_CTRL, msm_host->dma_cmd_ctrl_restore);
+ 
+ 	if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
+ 		dsi_set_tx_power_mode(1, msm_host);
+@@ -2378,12 +2433,14 @@
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 
+ 	DBG("");
++	pm_runtime_get_sync(&msm_host->pdev->dev);
+ 	dsi_write(msm_host, REG_DSI_PHY_RESET, DSI_PHY_RESET_RESET);
+ 	/* Make sure fully reset */
+ 	wmb();
+ 	udelay(1000);
+ 	dsi_write(msm_host, REG_DSI_PHY_RESET, 0);
+ 	udelay(100);
++	pm_runtime_put(&msm_host->pdev->dev);
+ }
+ 
+ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
+@@ -2556,6 +2613,8 @@
+ 
+ 	pinctrl_pm_select_sleep_state(&msm_host->pdev->dev);
+ 
++	msm_host->power_on = false;
++
+ 	cfg_hnd->ops->link_clk_disable(msm_host);
+ 	pm_runtime_put(&msm_host->pdev->dev);
+ 
+@@ -2566,8 +2625,6 @@
+ 
+ 	DBG("-");
+ 
+-	msm_host->power_on = false;
+-
+ unlock_ret:
+ 	mutex_unlock(&msm_host->dev_mutex);
+ 	return 0;
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c	2026-12-02 01:55:25.663030883 +0900
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c	2026-12-02 01:30:52.252601659 +0900
+@@ -660,6 +660,8 @@
+ 	u32 val;
+ 	int ret;
+ 
++	dsi_pll_enable_pll_bias(pll_7nm);
++
+ 	val = readl(pll_7nm->phy->pll_base + REG_DSI_7nm_PHY_PLL_PLL_OUTDIV_RATE);
+ 	val &= ~0x3;
+ 	val |= cached->pll_out_div;
+@@ -674,6 +676,7 @@
+ 	ret = dsi_pll_7nm_vco_set_rate(phy->vco_hw,
+ 			pll_7nm->vco_current_rate,
+ 			VCO_REF_CLK_RATE);
++	dsi_pll_disable_pll_bias(pll_7nm);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(&pll_7nm->phy->pdev->dev,
+ 			"restore vco rate failed. ret=%d\n", ret);
+@@ -1129,6 +1132,7 @@
+ 
+ 	/* Remove power down from all blocks */
+ 	writel(0x7f, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
++	dsi_pll_enable_pll_bias(to_pll_7nm(phy->vco_hw));
+ 
+ 	writel(lane_ctrl0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL0);
+ 
+@@ -1140,6 +1144,7 @@
+ 	if (ret) {
+ 		DRM_DEV_ERROR(&phy->pdev->dev, "%s: set pll usecase failed, %d\n",
+ 			__func__, ret);
++		dsi_pll_disable_pll_bias(to_pll_7nm(phy->vco_hw));
+ 		return ret;
+ 	}
+ 
+@@ -1228,6 +1233,7 @@
+ 	writel(0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL0);
+ 
+ 	/* Turn off all PHY blocks */
++	dsi_pll_disable_pll_bias(to_pll_7nm(phy->vco_hw));
+ 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
+ 	/* make sure phy is turned off */

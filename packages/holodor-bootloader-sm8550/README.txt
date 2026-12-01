@@ -1,27 +1,29 @@
-Holodor bootloader folder for SM8550 / QCS8550 devices (Retroid Pocket Nova / RP6, AYN Odin 2 family)
+Holodor bootloader folder for SM8550 / QCS8550 devices (Retroid Pocket 6, Retroid Pocket Nova, AYN Odin 2 family)
 (Holodor ABL based on OpenABL v1.1 — source: https://github.com/transentient/OpenABL)
 
-Full instructions: INSTALL.md in the Holodor release. Short version:
+Short setup steps from stock Android:
 
-1. In Android, open the Files app and copy this whole holodor_abl folder from the
-   SD card to the top level of the internal storage (/sdcard/holodor_abl).
-2. Settings > Handheld Settings > Advanced > Run script as Root > backup_abl.sh
-   (On AYN Odin 2: Settings > Odin settings > Run script as Root > backup_abl.sh)
-   Then check that abl_a.img and abl_b.img exist in this folder on internal storage.
-3. Run script as Root > flash_abl.sh
-4. Power off. Hold Volume Down and power on: the Holodor boot menu appears
-   (navigate with D-Pad, Left Stick, or Volume +/-; confirm with A or Power).
-   First boot only: select "Set Device Model" -> "Retroid Pocket 6" (for Retroid
-   Pocket Nova / RP6 with top stick) or "Retroid Pocket 6 TOP-DPAD" (top D-pad),
-   then select "Boot Holodor from SD" (or "Change default boot to Linux").
+1. Insert the prepared Holodor SD card into the device in Android.
+2. Settings > Handheld Settings > Advanced > Run script as Root > SD card / holodor_abl / flash_abl.sh
+   (On AYN Odin 2: Settings > Odin settings > Run script as Root > flash_abl.sh)
+   flash_abl.sh automatically backs up your stock abl_a.img and abl_b.img to both
+   Internal storage (/sdcard/holodor_abl) and the SD card's holodor_abl folder,
+   flashes OpenABL, and installs the "Holodor" app (BootHolodor.apk).
+   Verify abl_a.img and abl_b.img (~1 MB each) exist in holodor_abl and save a copy!
+3. Tap the "Holodor" app icon in Android (or power off, then hold Volume Down + Power
+   to open the graphical OpenABL boot menu).
+4. On your very first boot, OpenABL opens the Device Model picker automatically:
+   - Navigate with D-Pad Up/Down (or Volume +/-).
+   - Select your exact model with D-Pad Right or Power:
+     * "Retroid Pocket 6"          (RP6 with Left Stick on top)
+     * "Retroid Pocket 6 TOP-DPAD" (RP6 with D-Pad on top)
+     * "Retroid Pocket Nova"
+     * "AYN Odin 2" / "AYN Odin 2 Mini" / "AYN Odin 2 Portal" / "AYN Thor"
+   - Press Power on "Start   Holodor OS".
 
 Switching between Android and Holodor:
-- From Android -> Holodor (1-tap app): Install BootHolodor.apk once in Android,
-  then tap the "Boot to Holodor" app icon anytime to reboot straight into Holodor!
-  (Or run boot_holodor.sh via Run script as Root.)
-- From Holodor -> Android: Open the Decky Quick Access Menu (...) > Holodor >
-  Power > "Reboot to Android" (or use "Reboot to Android" on the Desktop).
+- From Android -> Holodor: Tap the "Holodor" app icon (or hold Volume Down + Power).
+- From Holodor -> Android: Steam menu > Power > "Boot to Android" (or Desktop tile).
 
-restore_backup_abl.sh puts your saved stock bootloader back (Holodor can also do
-this for you from the installer).
-Do not edit these scripts. The runner executes them one line at a time.
+restore_backup_abl.sh puts your saved stock bootloader back.
+Do not edit these scripts. The Android script runner executes them one line at a time.

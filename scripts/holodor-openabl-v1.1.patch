@@ -116,7 +116,7 @@ index 88b56cd..c12d01d 100644
    for (UINTN Index = 0; Index < Count; Index++) {
      if (BootSourceAllows (Source, AltVolumeBoot, Media[Order[Index]])) {
 diff --git a/Core/Carveouts.c b/Core/Carveouts.c
-index 535f85f..a615b5c 100644
+index 535f85f..d65df5a 100644
 --- a/Core/Carveouts.c
 +++ b/Core/Carveouts.c
 @@ -276,10 +276,11 @@ CarveoutsForChip (
@@ -135,12 +135,13 @@ index 535f85f..a615b5c 100644
      {"SDA845", &gCarveoutsSdm845},
    };
    OABL_TEXT Chip;
-@@ -291,11 +292,14 @@ CarveoutsForChip (
+@@ -291,11 +292,15 @@ CarveoutsForChip (
      return &gCarveoutsSm6450;
    case 356:
      return &gCarveoutsSm8250;
 +  case 519:
 +  case 536:
++  case 600:
    case 601:
    case 603:
      return &gCarveoutsSm8550;
@@ -637,16 +638,18 @@ index af2c695..432ab35 100644
  CONST CHAR8 *
  SettingsAltVolumeLabel (IN CONST SETTINGS *Settings);
 diff --git a/Core/SysInfoText.c b/Core/SysInfoText.c
-index 3c090b0..d19bf48 100644
+index 3c090b0..a43d74a 100644
 --- a/Core/SysInfoText.c
 +++ b/Core/SysInfoText.c
-@@ -94,10 +94,15 @@ SysInfoSocName (IN UINT32 ChipId)
+@@ -94,10 +94,17 @@ SysInfoSocName (IN UINT32 ChipId)
      return "Snapdragon 662";
    case 467:
      return "Dragonwing QCS6125";
 +  case 519:
 +  case 536:
 +    return "Snapdragon 8 Gen 2";
++  case 600:
++    return "Dragonwing QCM8550";
    case 601:
      return "Snapdragon G3x Gen 2";
    case 603:
@@ -657,7 +660,7 @@ index 3c090b0..d19bf48 100644
      return "Snapdragon G2 Gen 1";
    case 639:
 diff --git a/Core/UsbHostRegs.c b/Core/UsbHostRegs.c
-index f1892c9..4ddfca9 100644
+index f1892c9..c88ae9a 100644
 --- a/Core/UsbHostRegs.c
 +++ b/Core/UsbHostRegs.c
 @@ -19,8 +19,8 @@ UsbHostBoardOf (
@@ -671,7 +674,7 @@ index f1892c9..4ddfca9 100644
    OABL_TEXT                 Trimmed;
  
    switch (ChipId) {
-@@ -33,14 +33,17 @@ UsbHostBoardOf (
+@@ -33,14 +33,18 @@ UsbHostBoardOf (
      *Out = USB_HOST_BOARD_SM6115;
      return TRUE;
    // G1 Gen 2 (SM4450), G2 Gen 1 (SM6450), G2 Gen 2 (Cliffs XBL, with
@@ -684,6 +687,7 @@ index f1892c9..4ddfca9 100644
    case 700:
 +  case 519:
 +  case 536:
++  case 600:
    case 601:
    case 603:
    case 682:
@@ -786,18 +790,38 @@ index a4e9af5..be30659 100644
  }
  
 diff --git a/Efi/Display.c b/Efi/Display.c
-index b0de1bb..2e41770 100644
+index b0de1bb..c0794db 100644
 --- a/Efi/Display.c
 +++ b/Efi/Display.c
-@@ -9,6 +9,7 @@
+@@ -9,7 +9,27 @@
  
  #include "Efi/Display.h"
  
 +#include "Base/Memory.h"
  #include "Efi/Handover.h"
++#include "Efi/Qcom.h"
++
++STATIC BOOLEAN
++IsSm8250Display (VOID)
++{
++  STATIC BOOLEAN Checked = FALSE;
++  STATIC BOOLEAN Match   = FALSE;
++
++  if (!Checked) {
++    QCOM_CHIP Chip;
++    Checked = TRUE;
++    if (QcomChip (&Chip)) {
++      UINT32    Id   = EFI_ERROR (Chip.Id.Status) ? 0 : Chip.Id.Value;
++      OABL_TEXT Name = TextTrim (TextOf (Chip.Name));
++      Match          = (Id == 356 || TextStartsWith (Name, "SM8250"));
++    }
++  }
++  return Match;
++}
  
  // GET_PROTOCOL leaves the console driver bound to the GOP. We only call Blt
-@@ -112,6 +113,133 @@ DisplayOpenPanel (OUT DISPLAY *Out)
+ // and read the mode.
+@@ -112,6 +132,133 @@ DisplayOpenPanel (OUT DISPLAY *Out)
    return EFI_SUCCESS;
  }
  
@@ -837,7 +861,7 @@ index b0de1bb..2e41770 100644
 +  UINT32 PpVsyncCfg;
 +  UINTN  FbSize = 1080U * 1920U * 4U;
 +
-+  if (mSm8250Frozen) {
++  if (mSm8250Frozen || !IsSm8250Display ()) {
 +    return;
 +  }
 +  // Match SM8250 Command-Mode DSI0 (DSI_0_CTRL ENABLE | CMD_MODE_EN = 0x5)
@@ -931,7 +955,7 @@ index b0de1bb..2e41770 100644
  VOID
  DisplayBlit (
    IN DISPLAY      *Display,
-@@ -126,9 +254,162 @@ DisplayBlit (
+@@ -126,9 +273,163 @@ DisplayBlit (
    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info = Display->Gop->Mode->Info;
  
    if ((UINT64)X + W > Info->HorizontalResolution ||
@@ -940,7 +964,8 @@ index b0de1bb..2e41770 100644
 +    return;
 +  }
 +#if defined(__aarch64__)
-+  if (!mSm8250Frozen && Info->HorizontalResolution == 1080 &&
++  if (!mSm8250Frozen && IsSm8250Display () &&
++      Info->HorizontalResolution == 1080 &&
 +      Info->VerticalResolution == 1920 &&
 +      (*(volatile CONST UINT32 *)(UINTN)0x0AE94004ULL & 0x1U) != 0U &&
 +      (*(volatile CONST UINT32 *)(UINTN)0x0AE05014ULL & 0xFE000000U) ==
@@ -1207,10 +1232,10 @@ index 49fe9e8..73e85f5 100644
  };
  
 diff --git a/Efi/Input.c b/Efi/Input.c
-index 8f671c7..75c8c0b 100644
+index 8f671c7..13d2e5f 100644
 --- a/Efi/Input.c
 +++ b/Efi/Input.c
-@@ -4,12 +4,1028 @@
+@@ -4,12 +4,1046 @@
   */
  
  /**
@@ -1525,9 +1550,10 @@ index 8f671c7..75c8c0b 100644
 +    return TRUE;
 +  }
 +
-+  // SM8550 / QCS8550 QUPv3_2 SE7 (uart15 @ 0x0089C000, gpio74/75 func 2).
-+  if ((Id == 601 || Id == 603 || Id == 519 || Id == 536 ||
-+      TextStartsWith (Name, "SM8550") || TextStartsWith (Name, "QCS8550")) &&
++  // SM8550 / QCS8550 / QCM8550 QUPv3_2 SE7 (uart15 @ 0x0089C000, gpio74/75 func 2).
++  if ((Id == 600 || Id == 601 || Id == 603 || Id == 519 || Id == 536 ||
++       TextStartsWith (Name, "SM8550") || TextStartsWith (Name, "QCS8550") ||
++       TextStartsWith (Name, "QCM8550")) &&
 +      Pad->UartBase == 0x0089C000ULL && Pad->TxGpio == 74 &&
 +      Pad->RxGpio == 75) {
 +    *Out = (PAD_CLOCK){
@@ -1584,6 +1610,23 @@ index 8f671c7..75c8c0b 100644
 +      .VddGpio       = 83,
 +      .BootGpio      = DT_NO_GPIO,
 +      .EnGpio        = 85,
++      .RstGpio       = DT_NO_GPIO,
++      .IsRetroid8250 = FALSE,
++    };
++    return TRUE;
++  }
++
++  // Retroid Pocket 6 / Nova & AYN Odin 2 family (SM8550 / QCS8550): QUPv3_2 SE7 uart15 @ 0x0089C000.
++  if (Id == 600 || Id == 601 || Id == 603 || Id == 519 || Id == 536 ||
++      TextStartsWith (Name, "SM8550") || TextStartsWith (Name, "QCS8550") ||
++      TextStartsWith (Name, "QCM8550")) {
++    *Out = (DT_GAMEPAD){
++      .UartBase      = 0x0089C000ULL,
++      .TxGpio        = 74,
++      .RxGpio        = 75,
++      .VddGpio       = 99,
++      .BootGpio      = DT_NO_GPIO,
++      .EnGpio        = 12,
 +      .RstGpio       = DT_NO_GPIO,
 +      .IsRetroid8250 = FALSE,
 +    };
@@ -2240,7 +2283,7 @@ index 8f671c7..75c8c0b 100644
  
  // Reads the next key the UI uses, skipping others. Returns FALSE when none
  // is waiting, the read fails, or the character is a UTF-16 surrogate.
-@@ -29,17 +1045,32 @@ ReadKey (OUT INPUT *Out)
+@@ -29,17 +1063,32 @@ ReadKey (OUT INPUT *Out)
        switch (Key.ScanCode) {
        case SCAN_UP:
        case SCAN_VOLUME_UP:
@@ -2273,7 +2316,7 @@ index 8f671c7..75c8c0b 100644
          *Out = INPUT_SELECT;
          return TRUE;
        }
-@@ -60,12 +1091,95 @@ ReadKey (OUT INPUT *Out)
+@@ -60,12 +1109,95 @@ ReadKey (OUT INPUT *Out)
    }
  }
  
@@ -2372,7 +2415,7 @@ index 8f671c7..75c8c0b 100644
  }
  
  VOID
-@@ -75,18 +1189,30 @@ InputKeysPoll (
+@@ -75,18 +1207,30 @@ InputKeysPoll (
    IN OUT INPUT_EVENTS *Out
  )
  {
@@ -2593,7 +2636,7 @@ index 5feeeb6..8748d99 100644
  
  BOOLEAN
 diff --git a/Efi/Quirks.c b/Efi/Quirks.c
-index 1f0e7bf..91a431b 100644
+index 1f0e7bf..3c21f9d 100644
 --- a/Efi/Quirks.c
 +++ b/Efi/Quirks.c
 @@ -308,15 +308,16 @@ STATIC CONST UINT8 mAcmd41[2][24] = {
@@ -2612,7 +2655,7 @@ index 1f0e7bf..91a431b 100644
 -STATIC CONST UINT32 mXpcChips[] = {682, 639, 706};
 +// SM8250, SM8550/QCS8550/SG3xG2, SM8650 and SM8750/CQ8725S chip ids, whose
 +// cards get XPC.
-+STATIC CONST UINT32 mXpcChips[] = {356, 519, 536, 601, 603, 682, 618, 639, 706};
++STATIC CONST UINT32 mXpcChips[] = {356, 519, 536, 600, 601, 603, 682, 618, 639, 706};
  #define MAX_SITES 16
  
  STATIC BOOLEAN
@@ -3091,7 +3134,7 @@ index 7e6db58..8ac1b41 100644
    MenuLog ("early: %u SdccDxe site(s) patched", Patched);
    if (!Resident ()) {
 diff --git a/Menu/Menu.c b/Menu/Menu.c
-index c721f67..ec3bb8c 100644
+index c721f67..c26c771 100644
 --- a/Menu/Menu.c
 +++ b/Menu/Menu.c
 @@ -550,6 +550,8 @@ UsbLive (IN CONST MENU_STATE *M)
@@ -3393,6 +3436,15 @@ index c721f67..ec3bb8c 100644
    Status = MenuNew (&M, Host, StartModels, CameBack, &Info);
    if (EFI_ERROR (Status)) {
      MenuLog ("reading the ABL's state failed: %s", MENU_STATUS (Status));
+@@ -1622,7 +1763,7 @@ MenuRun (
+       AppOnBootResult (&mApp, Ok, Error, Detail);
+     }
+   }
+-  if (StartModels) {
++  if (StartModels || M.CameBack == MENU_START_RESULT_NO_MODEL) {
+     Pend (&Pending, AppOpenModels (&mApp));
+   }
+   Rotation = AppDesiredRotation (&mApp);
 @@ -1633,21 +1774,31 @@ MenuRun (
    gST->ConOut->ClearScreen (gST->ConOut);
    gST->ConOut->EnableCursor (gST->ConOut, FALSE);
@@ -3713,7 +3765,7 @@ index 2c43f1e..89fa655 100644
    echo "SUCCESS: $out"
  }
 diff --git a/Ui/App.c b/Ui/App.c
-index 9af5934..f48bbde 100644
+index 9af5934..ec3c8d4 100644
 --- a/Ui/App.c
 +++ b/Ui/App.c
 @@ -68,15 +68,51 @@ AppInit (
@@ -3962,7 +4014,27 @@ index 9af5934..f48bbde 100644
    case INPUT_SELECT:
      if (Focus == 0) {
        // No model, so the OS gets the firmware's devicetree untouched.
-@@ -1034,9 +1136,15 @@ EntriesInput (
+@@ -993,13 +1095,17 @@ ModelsInput (
+       return Command (COMMAND_SAVE_SETTINGS, 0);
+     }
+     if (Focus <= A->ModelCount) {
+-      CONST MODEL *Model = &A->Models[Focus - 1];
+-      CONST CHAR8 *Arg   = Model->Name;
++      CONST MODEL *Model    = &A->Models[Focus - 1];
++      CONST CHAR8 *Arg      = Model->Name;
++      BOOLEAN      WasEmpty = (A->Settings.Model[0] == 0);
+       CHAR8        Message[160];
+ 
+       AsciiStrCopy (A->Settings.Model, sizeof (A->Settings.Model), Model->Name);
+       A->Settings.ModelRotation = Model->Rotation;
+       LeaveModels (A);
++      if (WasEmpty) {
++        A->FocusItem = ITEM_START;
++      }
+       LangFill (Message, sizeof (Message), gStrings->ToastModelSet, &Arg, 1);
+       ShowToast (A, Message);
+       return Command (COMMAND_SAVE_SETTINGS, 0);
+@@ -1034,9 +1140,15 @@ EntriesInput (
    case INPUT_DOWN:
      A->EntryList.Focus = (Focus + 1) % Count;
      break;
@@ -3978,7 +4050,7 @@ index 9af5934..f48bbde 100644
    case INPUT_SELECT:
      if (Focus < A->EntryCount) {
        A->Screen  = SCREEN_BOOTING;
-@@ -1062,6 +1170,9 @@ ConfirmInput (
+@@ -1062,6 +1174,9 @@ ConfirmInput (
    case INPUT_DOWN:
      A->ConfirmYes = !A->ConfirmYes;
      return None ();

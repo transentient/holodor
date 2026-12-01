@@ -1,0 +1,42 @@
+--- a/drivers/gpu/drm/drm_file.c	2026-11-25 07:54:47.351943117 +0900
++++ b/drivers/gpu/drm/drm_file.c	2026-11-25 07:55:32.062590195 +0900
+@@ -234,6 +234,8 @@
+ {
+ 	struct drm_device *dev;
+ 
++	bool restored_last_master = false;
++
+ 	if (!file)
+ 		return;
+ 
+@@ -249,6 +251,21 @@
+ 
+ 	drm_events_release(file);
+ 
++	/*
++	 * When the last DRM client (e.g. plymouth --retain-splash) closes the
++	 * device while still holding master, hand scanout directly to the
++	 * in-kernel fbdev client BEFORE drm_fb_release() destroys its active
++	 * framebuffer so CRTCs flip atomically from splash FB -> fbdev FB
++	 * without an intermediate plane->fb=NULL black blink frame.
++	 */
++	if (drm_core_check_feature(dev, DRIVER_MODESET) &&
++	    drm_is_primary_client(file) && file->is_master &&
++	    atomic_read(&dev->open_count) == 1) {
++		drm_master_release(file);
++		drm_client_dev_restore(dev, false);
++		restored_last_master = true;
++	}
++
+ 	if (drm_core_check_feature(dev, DRIVER_MODESET)) {
+ 		drm_fb_release(file);
+ 		drm_property_destroy_user_blobs(dev, file);
+@@ -260,7 +277,7 @@
+ 	if (drm_core_check_feature(dev, DRIVER_GEM))
+ 		drm_gem_release(dev, file);
+ 
+-	if (drm_is_primary_client(file))
++	if (!restored_last_master && drm_is_primary_client(file))
+ 		drm_master_release(file);
+ 
+ 	if (dev->driver->postclose)

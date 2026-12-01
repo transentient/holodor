@@ -49,17 +49,17 @@ This step flashes the Holodor bootloader (based on OpenABL), giving you a handy 
     * Copy those two specific files to your PC for safekeeping. There is nowhere else on the internet to download a stock Odin 3 bootloader.
     * Please do not edit the scripts, and be careful not to tap "Enter setup wizard" by mistake.
 6. Flash the new bootloader: Go back to **Run script as Root** > `flash_abl.sh`. You can also optionally tap `BootHolodor.apk` inside `holodor_abl` in the Files app to install a one-tap **Holodor** launcher icon in Android.
-7. Power off the device (hold the Power button, select Power off, and wait ten seconds). Then, hold **Volume Up** and press **Power** (or simply tap the **Holodor** app in Android if you installed `BootHolodor.apk`). You should see the graphical OpenABL boot menu, which you can navigate with the D-Pad and A/B buttons (or Volume keys and Power). Note: holding **Volume Down** + **Power** enters Fastboot rescue mode.
+7. Power off the device (hold the Power button, select Power off, and wait ten seconds). Then, hold **Volume Down** and press **Power** (or simply tap the **Holodor** app in Android if you installed `BootHolodor.apk`). You should see the graphical OpenABL boot menu, which you can navigate with the D-Pad (or Volume keys) and confirm with Power.
 8. In the boot menu, open **System Stats**. If it lists your SD card, your card is compatible! If it says no card is inserted, unfortunately, that specific card cannot be booted from. You will need to repeat Part I with a different card (older or slower cards usually work best). Make sure the device model setting is set to **AYN Odin 3**.
 9. Turn off Android updates: Select **boot mode Android** in the menu, start the device, and run the `disable_android_updates.sh` script using the same "Run script as Root" method from step 5. (If you ever need them back, `enable_android_updates.sh` is there for you). The **System update** entry under Settings > System stays: that one is Google's and cannot install AYN firmware. The script disables AYN's own updater, which is the one that would break dual boot.
 
-*Switching between Holodor and Android at any time: in Steam, open **Steam menu** > **Power** > **Boot to Android**. From Android, tap the **Holodor** app (from `BootHolodor.apk`) or hold **Volume Up** while powering on to open the boot menu.*
+*Switching between Holodor and Android at any time: in Steam, open **Steam menu** > **Power** > **Boot to Android**. From Android, tap the **Holodor** app (from `BootHolodor.apk`) or hold **Volume Down** while powering on to open the boot menu.*
 
 ---
 
 ## Part III - First boot of the Odin 3 from the SD card
 
-1. Tap the **Holodor** app in Android, or hold **Volume Up** and press **Power** to open the boot menu, set the boot mode to **Linux** and the boot source to **SD card**, and start.
+1. Tap the **Holodor** app in Android, or hold **Volume Down** and press **Power** to open the boot menu, set the boot mode to **Linux** and the boot source to **SD card**, and start.
 2. Be patient. After the initial boot art, the screen will go dark briefly while the file system prepares the card. Please do not press the power button during this time. If absolutely nothing happens after three full minutes, hold Power for fifteen seconds to shut down, then try booting again.
 3. The device needs an internet connection on first boot to download Steam. You have three ways to connect:
     * **On-screen Wi-Fi picker (Easiest):** Just boot! Right after the boot animation, Holodor opens a controller-friendly Wi-Fi screen with an on-screen keyboard so you can pick your network and type your password directly on the Odin 3.
@@ -93,7 +93,7 @@ This installer cleanly shrinks Android's data partition to make room for Holodor
 
 Keep that SD card safe! It is your permanent rescue system. Removing Holodor or restoring the stock bootloader in the future is handled directly from that card.
 
-*To boot Android after doing this:* Open **Steam menu** > **Power** > **Boot to Android** (or hold **Volume Up** while powering on and select **Android** in the boot menu). Android will run its first-time setup again. Until you have done step 7, decline any Android system updates.
+*To boot Android after doing this:* Open **Steam menu** > **Power** > **Boot to Android** (or hold **Volume Down** while powering on and select **Android** in the boot menu). Android will run its first-time setup again. Until you have done step 7, decline any Android system updates.
 
 ---
 

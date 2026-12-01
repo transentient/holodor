@@ -1,3 +1,5 @@
 qcom/a740_sqe.fw
 qcom/gmu_gen70200.bin
 qcom/sm8550/a740_zap.mbn
+regulatory.db
+regulatory.db.p7s

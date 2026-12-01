@@ -18,7 +18,19 @@ import glob, json, os, sys, time
 PARAMS = "/sys/module/rsinput/parameters"
 CONF = "/etc/pocknix/input-calibration.conf"
 AXES = {"leftx": "ABS_X", "lefty": "ABS_Y", "rightx": "ABS_RX", "righty": "ABS_RY"}
+DT_INVERT = {"leftx": "invert-x", "lefty": "invert-y", "rightx": "invert-rx", "righty": "invert-ry"}
 KEYS = [f"axis_{a}_center" for a in AXES] + [f"axis_{a}_{k}" for a in AXES for k in ("min", "max", "deadzone", "antideadzone")]
+
+def axis_inverted(axis):
+    prop = DT_INVERT[axis]
+    for node in glob.glob("/sys/bus/serial/devices/*/of_node"):
+        if os.path.exists(os.path.join(node, "compatible")):
+            try:
+                if b"rsinput" in open(os.path.join(node, "compatible"), "rb").read():
+                    return os.path.exists(os.path.join(node, prop))
+            except OSError:
+                pass
+    return False
 
 def rd(name):
     try:
@@ -111,7 +123,8 @@ def main():
             if max(vals) - min(vals) > 60:
                 print(json.dumps({"ok": False, "error": f"{a} moved during sampling ({min(vals)}..{max(vals)}); keep hands off"})); return 1
             key = f"axis_{a}_center"; old = rd(key) or 0
-            new = old - v                                                  # value = raw + center -> raw + new = 0
+            # rsinput applies invert_{x,y,rx,ry} AFTER adding center: v = -(raw + old) when inverted
+            new = (old + v) if axis_inverted(a) else (old - v)
             wr(key, new); conf[key] = new; result[a] = {"was": v, "center": new}
         save_conf(conf)
         print(json.dumps({"ok": True, "centers": result})); return 0
