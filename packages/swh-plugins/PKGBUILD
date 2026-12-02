@@ -10,7 +10,7 @@
 # (fftw, gsm, glibc) are all in Holo under the same names; ALARM's virtual
 # 'ladspa-host' is not provided by anything in Holo, so it is spelled as the SDK
 # package 'ladspa' here (the host is PipeWire's filter-chain, already installed).
-# sm8250 only (SOCS): nothing on sm8550/sm8750 uses it.
+# sm8250 + sm8550 (SOCS): fast_lookahead_limiter_1913.so backs pocknix-speaker-dsp on RP6.
 _alarmrel=7
 pkgname=swh-plugins
 pkgver=0.4.17
@@ -20,7 +20,8 @@ arch=('aarch64')
 url="https://github.com/swh/ladspa"
 license=('GPL-2.0-or-later')
 depends=('fftw' 'glibc' 'gsm' 'ladspa')
-source=("http://mirror.archlinuxarm.org/aarch64/extra/swh-plugins-${pkgver}-${_alarmrel}-aarch64.pkg.tar.xz")
+options=('!strip' '!debug')
+source=("https://holodor.bonesaw.com/sources/tarballs/swh-plugins-${pkgver}-${_alarmrel}-aarch64.pkg.tar.xz")
 sha256sums=('cfa6500788700824371dbe17a872e6d6ecd1ce55e2f00ce73e26be9a954aacfb')
 
 package() {

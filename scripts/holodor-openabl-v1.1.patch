@@ -790,10 +790,10 @@ index a4e9af5..be30659 100644
  }
  
 diff --git a/Efi/Display.c b/Efi/Display.c
-index b0de1bb..c0794db 100644
+index b0de1bb..dea02b9 100644
 --- a/Efi/Display.c
 +++ b/Efi/Display.c
-@@ -9,7 +9,27 @@
+@@ -9,7 +9,49 @@
  
  #include "Efi/Display.h"
  
@@ -818,10 +818,32 @@ index b0de1bb..c0794db 100644
 +  }
 +  return Match;
 +}
++
++STATIC BOOLEAN
++IsSm8550Display (VOID)
++{
++  STATIC BOOLEAN Checked = FALSE;
++  STATIC BOOLEAN Match   = FALSE;
++
++  if (!Checked) {
++    QCOM_CHIP Chip;
++    Checked = TRUE;
++    if (QcomChip (&Chip)) {
++      UINT32    Id   = EFI_ERROR (Chip.Id.Status) ? 0 : Chip.Id.Value;
++      OABL_TEXT Name = TextTrim (TextOf (Chip.Name));
++      Match          = (Id == 519 || Id == 536 || Id == 600 || Id == 601 ||
++                        Id == 603 ||
++                        TextStartsWith (Name, "SM8550") ||
++                        TextStartsWith (Name, "QCS8550") ||
++                        TextStartsWith (Name, "QCM8550"));
++    }
++  }
++  return Match;
++}
  
  // GET_PROTOCOL leaves the console driver bound to the GOP. We only call Blt
  // and read the mode.
-@@ -112,6 +132,133 @@ DisplayOpenPanel (OUT DISPLAY *Out)
+@@ -112,6 +154,209 @@ DisplayOpenPanel (OUT DISPLAY *Out)
    return EFI_SUCCESS;
  }
  
@@ -829,6 +851,34 @@ index b0de1bb..c0794db 100644
 +STATIC UINT32 *mSm8250ShadowFb = NULL;
 +STATIC BOOLEAN mSm8250TearInit = FALSE;
 +STATIC BOOLEAN mSm8250Frozen   = FALSE;
++
++STATIC UINT32 *mSm8550ShadowFb     = NULL;
++STATIC BOOLEAN mSm8550ProbeDone    = FALSE;
++STATIC BOOLEAN mSm8550PipeOk       = FALSE;
++STATIC BOOLEAN mSm8550CanDoubleBuf = FALSE;
++STATIC BOOLEAN mSm8550Frozen       = FALSE;
++STATIC UINT64  mSm8550Base0        = 0;
++STATIC UINT64  mSm8550BankStep     = 0;
++STATIC UINTN   mSm8550FbSize       = 0;
++STATIC UINT64  mSm8550CtlBase      = 0;
++STATIC UINT64  mSm8550SsppBase     = 0;
++STATIC UINT32  mSm8550FlushBit     = 0;
++STATIC UINT64  mSm8550DirtyMask[2] = {0};
++
++STATIC inline UINT32
++DisplayRegRead32 (IN UINT64 Addr)
++{
++  return *(volatile CONST UINT32 *)(UINTN)Addr;
++}
++
++STATIC inline VOID
++DisplayRegWrite32 (
++  IN UINT64 Addr,
++  IN UINT32 Val
++)
++{
++  *(volatile UINT32 *)(UINTN)Addr = Val;
++}
 +
 +STATIC inline UINT32
 +DisplayNowUs (VOID)
@@ -860,6 +910,49 @@ index b0de1bb..c0794db 100644
 +  UINT32 VsyncCfg;
 +  UINT32 PpVsyncCfg;
 +  UINTN  FbSize = 1080U * 1920U * 4U;
++
++  if (!mSm8550Frozen && IsSm8550Display () && mSm8550PipeOk) {
++    WaitStartUs = DisplayNowUs ();
++    while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
++           0U) {
++      if (DisplayNowUs () - WaitStartUs > 25000U) {
++        break;
++      }
++    }
++    CurSrc = DisplayRegRead32 (mSm8550SsppBase + 0x014ULL);
++    if (CurSrc != (UINT32)mSm8550Base0) {
++      if (mSm8550ShadowFb) {
++        gBS->CopyMem (
++          (VOID *)(UINTN)mSm8550Base0, mSm8550ShadowFb, mSm8550FbSize
++        );
++      } else {
++        gBS->CopyMem (
++          (VOID *)(UINTN)mSm8550Base0, (VOID *)(UINTN)CurSrc, mSm8550FbSize
++        );
++      }
++      FlushCacheRange (
++        (UINTN)mSm8550Base0, (UINTN)mSm8550Base0 + mSm8550FbSize
++      );
++      DisplayRegWrite32 (mSm8550SsppBase + 0x014ULL, (UINT32)mSm8550Base0);
++      __asm__ volatile ("dsb sy" : : : "memory");
++      DisplayRegWrite32 (mSm8550CtlBase + 0x018ULL, mSm8550FlushBit);
++      __asm__ volatile ("dsb sy" : : : "memory");
++      if ((DisplayRegRead32 (0x0AE94004ULL) & 0x5U) == 0x5U &&
++          (DisplayRegRead32 (0x0AE362B4ULL) & 0x80000000U) == 0U) {
++        DisplayRegWrite32 (mSm8550CtlBase + 0x01CULL, 1U);
++        __asm__ volatile ("dsb sy" : : : "memory");
++      }
++      WaitStartUs = DisplayNowUs ();
++      while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
++             0U) {
++        if (DisplayNowUs () - WaitStartUs > 25000U) {
++          break;
++        }
++      }
++    }
++    mSm8550Frozen = TRUE;
++    return;
++  }
 +
 +  if (mSm8250Frozen || !IsSm8250Display ()) {
 +    return;
@@ -944,6 +1037,11 @@ index b0de1bb..c0794db 100644
 +DisplayUnfreezeScanout (VOID)
 +{
 +#if defined(__aarch64__)
++  if (mSm8550Frozen) {
++    mSm8550Frozen    = FALSE;
++    mSm8550ProbeDone = FALSE;
++    mSm8550PipeOk    = FALSE;
++  }
 +  if (!mSm8250Frozen) {
 +    return;
 +  }
@@ -955,7 +1053,7 @@ index b0de1bb..c0794db 100644
  VOID
  DisplayBlit (
    IN DISPLAY      *Display,
-@@ -126,9 +273,163 @@ DisplayBlit (
+@@ -126,9 +371,364 @@ DisplayBlit (
    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info = Display->Gop->Mode->Info;
  
    if ((UINT64)X + W > Info->HorizontalResolution ||
@@ -1116,6 +1214,207 @@ index b0de1bb..c0794db 100644
 +    }
      return;
    }
++
++  // SM8550 (DPU 9.0, MDP_BASE 0x0AE01000): hardware TE-synced double-buffered
++  // page-flipping across XBL's splash_region (0xB8000000, 43 MiB on RP6/Odin2)
++  // so scrolling never tears across active DSI scanout or stalls in Gop->Blt.
++  if (!mSm8550Frozen && IsSm8550Display () &&
++      Display->Gop->Mode->FrameBufferBase != 0 &&
++      Info->PixelFormat != PixelBltOnly &&
++      Info->VerticalResolution <= 2048U &&
++      (DisplayRegRead32 (0x0AE94004ULL) & 0x1U) != 0U) {
++    UINTN  Pitch      = (UINTN)Info->PixelsPerScanLine * 4U;
++    UINTN  FbSize     = (UINTN)Info->VerticalResolution * Pitch;
++    UINT32 NumStrips  = (Info->VerticalResolution + 31U) / 32U;
++    UINT64 AllStrips  = (NumStrips >= 64U) ? ~0ULL : ((1ULL << NumStrips) - 1ULL);
++
++    if (!mSm8550ProbeDone) {
++      STATIC CONST UINT32 VigFlush[4] = {1U << 0, 1U << 1, 1U << 2, 1U << 18};
++      STATIC CONST UINT32 DmaFlush[6] = {1U << 11, 1U << 12, 1U << 24,
++                                         1U << 25, 1U << 13, 1U << 14};
++      UINT64 RegionBase = 0;
++      UINT64 RegionLen  = 0;
++      UINT64 Base0      = Display->Gop->Mode->FrameBufferBase;
++      UINT64 BankStep   = ((UINT64)FbSize + 0xFFFFFULL) & ~(UINT64)0xFFFFFULL;
++
++      mSm8550ProbeDone = TRUE;
++      if ((Base0 & 0xFFFFFFFF00000000ULL) == 0ULL &&
++          HandoverDisplayRegion (&RegionBase, &RegionLen) &&
++          RegionBase <= Base0 && RegionBase + RegionLen >= Base0 + FbSize) {
++        UINT64 FoundSspp  = 0;
++        UINT32 FoundFlush = 0;
++        UINT64 FoundCtl   = 0;
++
++        for (UINTN Idx = 0; Idx < 4U && !FoundSspp; Idx++) {
++          UINT64 Sspp = 0x0AE05000ULL + (UINT64)Idx * 0x2000ULL;
++          if (DisplayRegRead32 (Sspp + 0x014ULL) == (UINT32)Base0 &&
++              (DisplayRegRead32 (Sspp + 0x038ULL) & 0x1U) == 0U) {
++            FoundSspp  = Sspp;
++            FoundFlush = VigFlush[Idx];
++          }
++        }
++        for (UINTN Idx = 0; Idx < 6U && !FoundSspp; Idx++) {
++          UINT64 Sspp = 0x0AE25000ULL + (UINT64)Idx * 0x2000ULL;
++          if (DisplayRegRead32 (Sspp + 0x014ULL) == (UINT32)Base0 &&
++              (DisplayRegRead32 (Sspp + 0x038ULL) & 0x1U) == 0U) {
++            FoundSspp  = Sspp;
++            FoundFlush = DmaFlush[Idx];
++          }
++        }
++
++        for (UINTN Idx = 0; Idx < 6U; Idx++) {
++          UINT64 Ctl = 0x0AE16000ULL + (UINT64)Idx * 0x1000ULL;
++          if ((DisplayRegRead32 (Ctl + 0x0F4ULL) & 0x2U) != 0U) {
++            FoundCtl = Ctl;
++            break;
++          }
++        }
++        if (!FoundCtl) {
++          for (UINTN Idx = 0; Idx < 6U; Idx++) {
++            UINT64 Ctl = 0x0AE16000ULL + (UINT64)Idx * 0x1000ULL;
++            if (DisplayRegRead32 (Ctl + 0x0FCULL) != 0U) {
++              FoundCtl = Ctl;
++              break;
++            }
++          }
++        }
++
++        if (FoundSspp && FoundCtl) {
++          if (!mSm8550ShadowFb) {
++            mSm8550ShadowFb = AllocatePool (FbSize);
++          }
++          if (mSm8550ShadowFb) {
++            gBS->CopyMem (mSm8550ShadowFb, (VOID *)(UINTN)Base0, FbSize);
++            mSm8550Base0        = Base0;
++            mSm8550BankStep     = BankStep;
++            mSm8550FbSize       = FbSize;
++            mSm8550CtlBase      = FoundCtl;
++            mSm8550SsppBase     = FoundSspp;
++            mSm8550FlushBit     = FoundFlush;
++            mSm8550CanDoubleBuf =
++              (RegionBase + RegionLen >= Base0 + BankStep + FbSize);
++            mSm8550DirtyMask[0] = AllStrips;
++            mSm8550DirtyMask[1] = AllStrips;
++            mSm8550PipeOk       = TRUE;
++
++            // Connect physical external TE on INTF_1 (0x0AE36000) for
++            // Command-Mode DSI0 panels (Retroid VTDR6130 / AYN).
++            if ((DisplayRegRead32 (0x0AE94004ULL) & 0x5U) == 0x5U) {
++              UINT32 VsyncCfg = DisplayRegRead32 (0x0AE36288ULL);
++              DisplayRegWrite32 (0x0AE36288ULL, VsyncCfg | 0x00100000U);
++              DisplayRegWrite32 (0x0AE36284ULL, 1U);
++              DisplayRegWrite32 (0x0AE360A8ULL, 1U);
++              __asm__ volatile ("dsb sy" : : : "memory");
++            }
++          }
++        }
++      }
++    }
++
++    if (mSm8550PipeOk && mSm8550ShadowFb && FbSize == mSm8550FbSize) {
++      UINT32 WaitStartUs = DisplayNowUs ();
++      UINTN  ScanoutIdx;
++      UINTN  NextIdx;
++      UINT32 FirstStrip = Y / 32U;
++      UINT32 LastStrip  = (Y + H - 1U) / 32U;
++      UINT64 BlitMask   =
++        ((LastStrip >= 63U) ? ~0ULL : ((2ULL << LastStrip) - 1ULL)) &
++        ~((1ULL << FirstStrip) - 1ULL);
++      UINT64 CopyMask;
++      UINT64 CleanMask;
++      UINT64 DstBase;
++      UINT8 *ShadowBytes = (UINT8 *)mSm8550ShadowFb;
++
++      while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
++             0U) {
++        if (DisplayNowUs () - WaitStartUs > 18000U) {
++          break;
++        }
++      }
++
++      ScanoutIdx =
++        (mSm8550CanDoubleBuf &&
++         DisplayRegRead32 (mSm8550SsppBase + 0x014ULL) >=
++           (UINT32)(mSm8550Base0 + mSm8550BankStep))
++          ? 1U
++          : 0U;
++      NextIdx  = mSm8550CanDoubleBuf ? (ScanoutIdx ^ 1U) : 0U;
++      CopyMask = mSm8550CanDoubleBuf ? mSm8550DirtyMask[NextIdx] : 0ULL;
++      if (X == 0 && Y == 0 && W == Info->HorizontalResolution &&
++          H == Info->VerticalResolution) {
++        CopyMask = 0ULL;
++      }
++      CleanMask = CopyMask | BlitMask;
++      DstBase   = mSm8550Base0 + (UINT64)NextIdx * mSm8550BankStep;
++
++      if (X == 0 && W == Info->HorizontalResolution &&
++          Stride == Info->PixelsPerScanLine) {
++        gBS->CopyMem (
++          ShadowBytes + (UINTN)Y * Pitch, (VOID *)Pixels, (UINTN)H * Pitch
++        );
++      } else {
++        for (UINT32 Row = 0; Row < H; Row++) {
++          gBS->CopyMem (
++            ShadowBytes + (UINTN)(Y + Row) * Pitch + (UINTN)X * 4U,
++            (VOID *)(Pixels + (UINTN)Row * Stride), (UINTN)W * 4U
++          );
++        }
++      }
++
++      for (UINT32 Strip = 0; Strip < NumStrips; Strip++) {
++        if ((CleanMask & (1ULL << Strip)) != 0ULL) {
++          UINTN  Offset   = (UINTN)Strip * 32U * Pitch;
++          UINT32 StripEnd = Strip + 1U;
++          UINTN  EndRow;
++          UINTN  CopyLen;
++
++          while (StripEnd < NumStrips && (CleanMask & (1ULL << StripEnd)) != 0ULL) {
++            StripEnd++;
++          }
++          EndRow = (UINTN)StripEnd * 32U;
++          if (EndRow > Info->VerticalResolution) {
++            EndRow = Info->VerticalResolution;
++          }
++          CopyLen = (EndRow - (UINTN)Strip * 32U) * Pitch;
++          gBS->CopyMem (
++            (VOID *)(UINTN)(DstBase + Offset), ShadowBytes + Offset, CopyLen
++          );
++          FlushCacheRange (
++            (UINTN)(DstBase + Offset), (UINTN)(DstBase + Offset + CopyLen)
++          );
++          Strip = StripEnd - 1U;
++        }
++      }
++
++      if (mSm8550CanDoubleBuf) {
++        mSm8550DirtyMask[ScanoutIdx] |= BlitMask;
++        mSm8550DirtyMask[NextIdx]     = 0ULL;
++      } else {
++        mSm8550DirtyMask[0] = 0ULL;
++      }
++
++      DisplayRegWrite32 (mSm8550SsppBase + 0x014ULL, (UINT32)DstBase);
++      __asm__ volatile ("dsb sy" : : : "memory");
++      DisplayRegWrite32 (mSm8550CtlBase + 0x018ULL, mSm8550FlushBit);
++      __asm__ volatile ("dsb sy" : : : "memory");
++      if ((DisplayRegRead32 (0x0AE94004ULL) & 0x5U) == 0x5U &&
++          (DisplayRegRead32 (0x0AE362B4ULL) & 0x80000000U) == 0U) {
++        DisplayRegWrite32 (mSm8550CtlBase + 0x01CULL, 1U);
++        __asm__ volatile ("dsb sy" : : : "memory");
++      }
++
++      if (!mSm8550CanDoubleBuf) {
++        WaitStartUs = DisplayNowUs ();
++        while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
++               0U) {
++          if (DisplayNowUs () - WaitStartUs > 18000U) {
++            break;
++          }
++        }
++      }
++      return;
++    }
++  }
 +#endif
    // A BltPixel is {blue, green, red, reserved}, which is a little-endian
    // 0x00RRGGBB.
@@ -1232,10 +1531,10 @@ index 49fe9e8..73e85f5 100644
  };
  
 diff --git a/Efi/Input.c b/Efi/Input.c
-index 8f671c7..720d3df 100644
+index 8f671c7..c524708 100644
 --- a/Efi/Input.c
 +++ b/Efi/Input.c
-@@ -4,12 +4,1107 @@
+@@ -4,12 +4,1109 @@
   */
  
  /**
@@ -2032,9 +2331,9 @@ index 8f671c7..720d3df 100644
 +  GeniUartDrainRx (Keys);
 +}
 +
-+#define BTN_RELEASE_DEBOUNCE_MS 25ULL
-+#define PAD_REPEAT_DELAY_MS     450ULL
-+#define PAD_MIN_REPEAT_FRAMES   16U
++#define BTN_RELEASE_DEBOUNCE_MS 18ULL
++#define PAD_REPEAT_DELAY_MS     380ULL
++#define PAD_MIN_REPEAT_FRAMES   10U
 +#define PAD_MIN_RELEASE_FRAMES  2U
 +
 +STATIC BOOLEAN
@@ -2127,11 +2426,13 @@ index 8f671c7..720d3df 100644
 +  IN OUT INPUT_EVENTS *Out
 +)
 +{
-+  STATIC CONST UINT8 Cmd0701[]  = {0x07, 0x01};
-+  STATIC CONST UINT8 Cmd06[]    = {0x06};
-+  STATIC CONST UINT8 CmdVer[]   = {0x02};
-+  STATIC CONST UINT8 CmdPar[]   = {0x05, 0x01, 0x00, 0x00, 0x00,
-+                                   0x28, 0x00, 0x00, 0x00, 0x07};
++  STATIC CONST UINT8 Cmd0701[]       = {0x07, 0x01};
++  STATIC CONST UINT8 Cmd06[]         = {0x06};
++  STATIC CONST UINT8 CmdVer[]        = {0x02};
++  STATIC CONST UINT8 CmdPar8250[]    = {0x05, 0x01, 0x00, 0x00, 0x00,
++                                        0x28, 0x00, 0x00, 0x00, 0x07};
++  STATIC CONST UINT8 CmdParRsinput[] = {0x05, 0x01, 0x00, 0x00, 0x00,
++                                        0x0A, 0x00, 0x00, 0x00, 0x02};
 +  BOOLEAN            SawVersion = FALSE;
 +  BOOLEAN            SawStatus  = FALSE;
 +  EFI_TPL            OldTpl;
@@ -2166,7 +2467,7 @@ index 8f671c7..720d3df 100644
 +          EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, GamepadTimerDrainCb,
 +          Keys, &TimerEvent
 +        ))) {
-+      if (!EFI_ERROR (gBS->SetTimer (TimerEvent, TimerPeriodic, 40000ULL))) {
++      if (!EFI_ERROR (gBS->SetTimer (TimerEvent, TimerPeriodic, 20000ULL))) {
 +        Keys->PadTimerEvent = TimerEvent;
 +      } else {
 +        (VOID)gBS->CloseEvent (TimerEvent);
@@ -2224,7 +2525,7 @@ index 8f671c7..720d3df 100644
 +    break;
 +  case 3:
 +    if (SawVersion || Keys->PadActive || Now >= Keys->PadNextMs) {
-+      PadSendCmd (Keys, 0x01, CmdPar, sizeof (CmdPar));
++      PadSendCmd (Keys, 0x01, CmdParRsinput, sizeof (CmdParRsinput));
 +      Keys->PadActive = TRUE;
 +      Keys->PadStep   = 20;
 +    }
@@ -2252,7 +2553,7 @@ index 8f671c7..720d3df 100644
 +    break;
 +  case 13:
 +    if (Now >= Keys->PadNextMs) {
-+      PadSendCmd (Keys, 0x01, CmdPar, sizeof (CmdPar));
++      PadSendCmd (Keys, 0x01, CmdPar8250, sizeof (CmdPar8250));
 +      Keys->PadStep   = 14;
 +      Keys->PadNextMs = Now + 100;
 +    }
@@ -2344,7 +2645,7 @@ index 8f671c7..720d3df 100644
  
  // Reads the next key the UI uses, skipping others. Returns FALSE when none
  // is waiting, the read fails, or the character is a UTF-16 surrogate.
-@@ -29,17 +1124,32 @@ ReadKey (OUT INPUT *Out)
+@@ -29,17 +1126,32 @@ ReadKey (OUT INPUT *Out)
        switch (Key.ScanCode) {
        case SCAN_UP:
        case SCAN_VOLUME_UP:
@@ -2377,7 +2678,7 @@ index 8f671c7..720d3df 100644
          *Out = INPUT_SELECT;
          return TRUE;
        }
-@@ -60,12 +1170,123 @@ ReadKey (OUT INPUT *Out)
+@@ -60,12 +1172,123 @@ ReadKey (OUT INPUT *Out)
    }
  }
  
@@ -2504,7 +2805,7 @@ index 8f671c7..720d3df 100644
  }
  
  VOID
-@@ -75,18 +1296,30 @@ InputKeysPoll (
+@@ -75,18 +1298,30 @@ InputKeysPoll (
    IN OUT INPUT_EVENTS *Out
  )
  {
@@ -3226,7 +3527,7 @@ index 7e6db58..8ac1b41 100644
    MenuLog ("early: %u SdccDxe site(s) patched", Patched);
    if (!Resident ()) {
 diff --git a/Menu/Menu.c b/Menu/Menu.c
-index c721f67..c26c771 100644
+index c721f67..7c09c39 100644
 --- a/Menu/Menu.c
 +++ b/Menu/Menu.c
 @@ -550,6 +550,8 @@ UsbLive (IN CONST MENU_STATE *M)
@@ -3371,8 +3672,8 @@ index c721f67..c26c771 100644
 +    if (!mKeys.PadConfigured) {
 +      InputKeysConfigureGamepad (&mKeys, NULL);
 +    }
-+    return;
-+  }
+     return;
+   }
 +  if (!Found.Count && M->Stored.BootSource != BOOT_SOURCE_AUTO) {
 +    VOLUMES_HANDLE_LIST Drives = {0};
 +
@@ -3384,8 +3685,8 @@ index c721f67..c26c771 100644
 +  if (!M->Stored.Model[0]) {
 +    M->Stored.ModelRotation = CommonRotationOfModels (&Found);
 +    ModelsFree (&Found);
-     return;
-   }
++    return;
++  }
 +  {
 +    OABL_BUFFER Owner = {0};
 +    BOOLEAN     Same  = MenuVarGet (KEY_ROTATION_FOR, &Owner) &&
@@ -3585,7 +3886,7 @@ index c721f67..c26c771 100644
      if (M.RestartAt && ClockNowMs () >= M.RestartAt) {
        MenuLog ("restarting into recovery");
        MenuFlush ();
-@@ -1674,10 +1827,21 @@ MenuRun (
+@@ -1674,28 +1827,40 @@ MenuRun (
        // The ABL reads misc's boot-recovery on any restart.
        gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
      }
@@ -3607,13 +3908,14 @@ index c721f67..c26c771 100644
          ViewDone ();
          return (MENU_END){MENU_END_START_HERE, EFI_ABORTED};
        }
-@@ -1685,11 +1849,16 @@ MenuRun (
+       continue;
      }
-     // Give idle time to fastboot. The ABL serves one USB event per poll,
-     // and a download needs polls back to back.
+-    // Give idle time to fastboot. The ABL serves one USB event per poll,
+-    // and a download needs polls back to back.
 -    Until = ClockNowMs () + 8;
-+    Until = HadInput ? 0 : ClockNowMs () + 2;
-     for (;;) {
+-    for (;;) {
++    // Poll fastboot without blocking input for multiple milliseconds.
++    for (UINTN PollIdx = 0; PollIdx < (HadInput ? 1U : 8U); PollIdx++) {
        Status = MenuHostPoll (&M.Host);
        if (Status != EFI_SUCCESS) {
 +        if (SavePending) {
@@ -3625,6 +3927,13 @@ index c721f67..c26c771 100644
          ViewDone ();
          return (MENU_END){MENU_END_LEFT, Status};
        }
+-      if (ClockNowMs () >= Until) {
+-        break;
+-      }
+     }
++    (VOID)Until;
+   }
+ }
 diff --git a/Menu/Menu.h b/Menu/Menu.h
 index 1b24a1a..2cc0a7e 100644
 --- a/Menu/Menu.h

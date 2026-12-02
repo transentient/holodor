@@ -1,0 +1,15 @@
+[Unit]
+Description=Holodor speaker DSP (EQ, stereo widening, limiter on the internal speakers)
+After=pipewire.service wireplumber.service
+BindsTo=pipewire.service
+PartOf=wireplumber.service
+
+[Service]
+Type=simple
+ExecCondition=/usr/lib/pocknix/pocknix-speaker-dsp-render --check
+ExecStartPre=/usr/lib/pocknix/pocknix-speaker-dsp-render --wait-and-render %t/pocknix-speaker-dsp.conf
+ExecStart=/usr/bin/pipewire -c %t/pocknix-speaker-dsp.conf
+ExecStartPost=-/usr/lib/pocknix/pocknix-speaker-dsp-pin-vol
+Restart=on-failure
+RestartSec=1
+Slice=session.slice

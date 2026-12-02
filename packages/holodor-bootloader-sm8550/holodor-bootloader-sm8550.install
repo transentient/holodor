@@ -1,0 +1,10 @@
+post_install() { _sync_abl; }
+post_upgrade() { _sync_abl; }
+_sync_abl() {
+  if [ -d /usr/share/bootloader/holodor_abl ] && mountpoint -q /flash 2>/dev/null; then
+    mount -o remount,rw /flash 2>/dev/null || true
+    install -d /flash/holodor_abl /flash/holodor_abl/licenses
+    cp -rf /usr/share/bootloader/holodor_abl/* /flash/holodor_abl/ 2>/dev/null || true
+    sync
+  fi
+}

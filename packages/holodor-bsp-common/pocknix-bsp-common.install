@@ -57,4 +57,10 @@ _enable() {
   systemctl restart pocknix-powerd.service >/dev/null 2>&1 || true
   systemctl restart pocknix-fancontrol.service >/dev/null 2>&1 || true
   systemctl restart pocknix-lavd.service >/dev/null 2>&1 || true
+  if [ -d /run/systemd/system ]; then
+    loginctl list-users --no-legend 2>/dev/null | awk '$1 >= 1000 { print $2 }' | while read -r u; do
+      systemctl --machine="${u}@.host" --user daemon-reload >/dev/null 2>&1 || true
+      systemctl --machine="${u}@.host" --user restart pocknix-speaker-dsp.service >/dev/null 2>&1 || true
+    done
+  fi
 }

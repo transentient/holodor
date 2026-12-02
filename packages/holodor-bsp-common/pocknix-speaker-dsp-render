@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""pocknix-speaker-dsp-render - write the speaker DSP's PipeWire config for this board.
+
+--available exits 0 when device.conf names both a speaker profile and the speaker sink; --check
+also wants the switch on (the unit's ExecCondition). --wait-and-render <output.conf> waits up to
+25s for the speaker sink + ALSA card to appear in PipeWire so device.id is bound cleanly (folding
+the smart filter under Built-in Audio in Steam UI and avoiding cold-boot fallback).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+USAGE = "usage: pocknix-speaker-dsp-render --available | --check | [--wait-and-render] <output.conf>"
+PROFILES = "/usr/share/pocknix/speaker-dsp"
+SWITCH = "/var/lib/pocknix/speaker-dsp"
+
+READ_KEYS = r'''
+for f in /usr/lib/pocknix/device.conf /etc/pocknix/device.conf; do
+  [ -r "${f}" ] && . "${f}"
+done
+printf '%s\n%s\n' "${POCKNIX_SPEAKER_PROFILE:-}" "${POCKNIX_SPEAKER_SINK:-}"
+'''
+
+DEFAULTS = {"HIGHPASS": 0.0, "WIDTH": 1.0, "POST_GAIN": 0.0, "LIMIT": -0.1, "RELEASE": 0.5}
+FILTER = re.compile(r"Filter\s+\d+:\s+(ON|OFF)\s+(PK|LSC|HSC)\s+Fc\s+([\d.]+)\s+Hz"
+                    r"\s+Gain\s+(-?[\d.]+)\s+dB\s+Q\s+([\d.]+)$")
+BQ = {"PK": "bq_peaking", "LSC": "bq_lowshelf", "HSC": "bq_highshelf"}
+
+
+def board_keys():
+    out = subprocess.run(["sh", "-c", READ_KEYS], capture_output=True, text=True, check=True)
+    lines = out.stdout.split("\n")
+    profile = lines[0].strip() if len(lines) > 0 else ""
+    sink = lines[1].strip() if len(lines) > 1 else ""
+    return profile, sink
+
+
+def enabled():
+    try:
+        with open(SWITCH, encoding="utf-8") as f:
+            return f.read().strip() != "off"
+    except OSError:
+        return True
+
+
+def profile_path(name):
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        raise ValueError(f"bad profile name {name!r}")
+    return os.path.join(PROFILES, name + ".conf")
+
+
+def load_profile(path):
+    label, keys, bands = os.path.basename(path), dict(DEFAULTS), []
+    with open(path, encoding="utf-8") as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = FILTER.fullmatch(line)
+            if m:
+                if m.group(1) == "ON":
+                    bands.append((BQ[m.group(2)], float(m.group(3)), float(m.group(4)), float(m.group(5))))
+                continue
+            key, sep, value = line.partition("=")
+            if not sep or key.strip() not in DEFAULTS:
+                raise ValueError(f"{label}:{n}: not a known KEY=value or Filter line")
+            try:
+                keys[key.strip()] = float(value)
+            except ValueError:
+                raise ValueError(f"{label}:{n}: {key.strip()} wants a number, got {value.strip()!r}") from None
+    return keys, bands
+
+
+def probe_sink_card_id(sink, wait_secs=0.0):
+    deadline = time.monotonic() + wait_secs
+    while True:
+        try:
+            res = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3)
+            if res.returncode == 0 and res.stdout:
+                objs = json.loads(res.stdout)
+                fallback_dev_id = None
+                sink_found = False
+                sink_dev_id = None
+                for obj in objs:
+                    if not isinstance(obj, dict):
+                        continue
+                    otype = obj.get("type", "")
+                    props = (obj.get("info") or {}).get("props") or {}
+                    if otype == "PipeWire:Interface:Device" and props.get("device.name") == "alsa_card.platform-sound":
+                        fallback_dev_id = obj.get("id")
+                    elif otype == "PipeWire:Interface:Node" and props.get("node.name") == sink:
+                        sink_found = True
+                        dev_id = props.get("device.id")
+                        if dev_id is not None:
+                            try:
+                                sink_dev_id = int(dev_id)
+                            except (TypeError, ValueError):
+                                pass
+                if sink_found:
+                    return sink_dev_id if sink_dev_id is not None else fallback_dev_id
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.25)
+
+
+def indent(items, n):
+    pad = " " * n
+    return "\n".join(pad + line for item in items for line in item.split("\n"))
+
+
+def render(path, sink, card_id=None):
+    keys, bands = load_profile(path)
+    filters = []
+    if keys["HIGHPASS"] > 0:
+        filters.append(f'{{ type = bq_highpass freq = {keys["HIGHPASS"]:g} q = 0.707 }}')
+    filters += [f"{{ type = {t} freq = {fc:g} gain = {g:g} q = {q:g} }}" for t, fc, g, q in bands]
+
+    filters = filters or ["{ type = bq_peaking freq = 1000 gain = 0 q = 1 }"]
+    nodes = [
+        "{ type = builtin name = eq label = param_eq\n"
+        "  config = { filters = [\n    " + "\n    ".join(filters) + "\n  ] } }",
+    ]
+    if keys["WIDTH"] != 1.0:
+        a, b = (1 + keys["WIDTH"]) / 2, (1 - keys["WIDTH"]) / 2
+        nodes += [
+            f'{{ type = builtin name = wl label = mixer control = {{ "Gain 1" = {a:g} "Gain 2" = {b:g} }} }}',
+            f'{{ type = builtin name = wr label = mixer control = {{ "Gain 1" = {b:g} "Gain 2" = {a:g} }} }}',
+        ]
+        links = ['{ output = "eq:Out 1" input = "wl:In 1" }', '{ output = "eq:Out 2" input = "wl:In 2" }',
+                 '{ output = "eq:Out 1" input = "wr:In 1" }', '{ output = "eq:Out 2" input = "wr:In 2" }',
+                 '{ output = "wl:Out" input = "lim:Input 1" }', '{ output = "wr:Out" input = "lim:Input 2" }']
+    else:
+        links = ['{ output = "eq:Out 1" input = "lim:Input 1" }', '{ output = "eq:Out 2" input = "lim:Input 2" }']
+    nodes.append(
+        "{ type = ladspa name = lim plugin = fast_lookahead_limiter_1913 label = fastLookaheadLimiter\n"
+        f'  control = {{ "Input gain (dB)" = {keys["POST_GAIN"]:g} "Limit (dB)" = {keys["LIMIT"]:g}'
+        f' "Release time (s)" = {keys["RELEASE"]:g} }} }}')
+
+    dev_prop = f"\n        device.id          = {int(card_id)}" if card_id is not None else ""
+    return f"""# Rendered by pocknix-speaker-dsp-render from {path}.
+context.spa-libs = {{
+  audio.convert.* = audioconvert/libspa-audioconvert
+  support.*       = support/libspa-support
+}}
+context.modules = [
+  {{ name = libpipewire-module-rt args = {{ }} flags = [ ifexists nofail ] }}
+  {{ name = libpipewire-module-protocol-native }}
+  {{ name = libpipewire-module-client-node }}
+  {{ name = libpipewire-module-adapter }}
+  {{ name = libpipewire-module-filter-chain
+    args = {{
+      node.description = "Speakers (DSP)"
+      media.name       = "Speakers (DSP)"
+      filter.graph = {{
+        nodes = [
+{indent(nodes, 10)}
+        ]
+        links = [
+{indent(links, 10)}
+        ]
+        inputs  = [ "eq:In 1" "eq:In 2" ]
+        outputs = [ "lim:Output 1" "lim:Output 2" ]
+      }}
+      capture.props = {{
+        node.name          = "pocknix_speaker_dsp"
+        media.class        = Audio/Sink
+        node.dont-fallback = true{dev_prop}
+        audio.position     = [ FL FR ]
+        filter.smart       = true
+        filter.smart.name  = "pocknix-speaker-dsp"
+        filter.smart.target = {{ node.name = "{sink}" }}
+      }}
+      playback.props = {{
+        node.name         = "pocknix_speaker_dsp_out"
+        node.passive      = true
+        audio.position    = [ FL FR ]
+        stream.dont-remix = true
+      }}
+    }}
+  }}
+]
+"""
+
+
+def main():
+    wait_secs = 0.0
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--wait-and-render":
+        wait_secs = 25.0
+        out_path = args[1]
+    elif len(args) == 1:
+        out_path = args[0]
+    else:
+        sys.exit(USAGE)
+
+    try:
+        profile, sink = board_keys()
+        if out_path in ("--available", "--check"):
+            if not (profile and sink) or (out_path == "--check" and not enabled()):
+                sys.exit(1)
+            load_profile(profile_path(profile))
+            sys.exit(0)
+        card_id = probe_sink_card_id(sink, wait_secs=wait_secs)
+        text = render(profile_path(profile), sink, card_id=card_id)
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        sys.exit(f"pocknix-speaker-dsp-render: {e}")
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, out_path)
+
+
+if __name__ == "__main__":
+    main()

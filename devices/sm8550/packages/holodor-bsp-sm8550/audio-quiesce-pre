@@ -51,6 +51,9 @@ as_deck() {
 if [ -S "${rdir}/pulse/native" ]; then
   out=$(as_deck timeout -k 1 3 /bin/sh -s << 'EOF' 2>/dev/null || true
 cur_default=$(pactl get-default-sink 2>/dev/null || true)
+if [ "${cur_default}" = "pocknix_speaker_dsp" ]; then
+  cur_default="alsa_output.platform-sound.HiFi__Speaker__sink"
+fi
 mod_id=$(pactl list modules short 2>/dev/null | awk '/sink_name=pocknix_sleep_null/{print $1; exit}')
 if [ -z "${mod_id}" ]; then
   mod_id=$(pactl load-module module-null-sink sink_name=pocknix_sleep_null 2>/dev/null || true)
@@ -59,7 +62,7 @@ if [ -n "${mod_id}" ]; then
   pactl set-default-sink pocknix_sleep_null 2>/dev/null || true
   sleep 0.05
 fi
-for s in $(pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound/{print $2}'); do
+for s in $(pactl list sinks short 2>/dev/null | awk '/alsa_output\.platform-sound|pocknix_speaker_dsp/{print $2}'); do
   pactl suspend-sink "${s}" 1 2>/dev/null || true
 done
 for src in $(pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do

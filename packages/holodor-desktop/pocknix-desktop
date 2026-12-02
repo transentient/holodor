@@ -38,8 +38,7 @@ done
 # kscreen-doctor: the ONLY lever is kwin's own output store, seeded once per fresh home.
 # Rotation is NOT set here: the panel driver exposes the DRM panel-orientation hint and kwin
 # applies it natively (confirmed on the RP6, same class of panel).
-SCALE="${POCKNIX_DESKTOP_SCALE:-1.5}"        # 1.5 = 1280x720 logical (Deck-sized). 2.0 (960x540) looked good but
-                                             # kdialog windows + tablet-mode padding overflowed it (Cliff, 09-18)
+SCALE="${POCKNIX_DESKTOP_SCALE:-2.25}"       # 2.25 = 853x480 logical on 5.5" 1080p RP6 (touch-friendly without 2.5 clipping); RP Nova keeps 1.0 in rpnova.conf
 OUTPUT="${POCKNIX_DESKTOP_OUTPUT:-DSI-1}"    # kwin matches a stored entry by connectorName when there is no EDID
 ROTATE="${POCKNIX_DESKTOP_ROTATE:-left}"
 case "${ROTATE}" in
@@ -103,6 +102,8 @@ if [ ! -s "${CFG}/kwinoutputconfig.json" ]; then
     }
 ]
 EOF
+elif [ "${SCALE}" = "2.25" ] && grep -qs '"scale"[[:space:]]*:[[:space:]]*1\.5' "${CFG}/kwinoutputconfig.json"; then
+  sed -i 's/"scale"[[:space:]]*:[[:space:]]*1\.5/"scale": 2.25/g' "${CFG}/kwinoutputconfig.json" 2>/dev/null || true
 fi
 # Touch first: Plasma's tablet mode (bigger hit targets, touch launcher/panel spacing). Set only
 # if the user has not chosen; kwin reads it at start. Off again with: kwriteconfig6 --file kwinrc

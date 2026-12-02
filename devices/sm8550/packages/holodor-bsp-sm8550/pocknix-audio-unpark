@@ -46,13 +46,17 @@ prev_default="$1"
 mod_id="$2"
 
 sinks_short=$(pactl list sinks short 2>/dev/null || true)
-for s in $(printf '%s\n' "${sinks_short}" | awk '/alsa_output\.platform-sound/{print $2}'); do
+for s in $(printf '%s\n' "${sinks_short}" | awk '/alsa_output\.platform-sound|pocknix_speaker_dsp/{print $2}'); do
   pactl suspend-sink "${s}" 0 2>/dev/null || true
 done
 
 for src in $(pactl list sources short 2>/dev/null | awk '/alsa_input\.platform-sound/{print $2}'); do
   pactl suspend-source "${src}" 0 2>/dev/null || true
 done
+
+if [ "${prev_default}" = "pocknix_speaker_dsp" ]; then
+  prev_default="alsa_output.platform-sound.HiFi__Speaker__sink"
+fi
 
 target_sink=""
 if [ -n "${prev_default}" ] && [ "${prev_default}" != "pocknix_sleep_null" ]; then

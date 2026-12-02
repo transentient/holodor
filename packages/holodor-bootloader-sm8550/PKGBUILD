@@ -10,11 +10,12 @@
 # FAT partition (/flash/holodor_abl/). See README.provenance for full details.
 pkgname=holodor-bootloader-sm8550
 pkgver=1.1.9
-pkgrel=20  # 20 (2026-12-02): drain QUPv3 GENI UART RX FIFO via 4ms TPL_CALLBACK UEFI timer in Efi/Input.c (preventing 16-word FIFO overflow and skipped D-Pad presses across rotated Gop->Blt frames), add 25ms / 2-frame release debounce + 450ms / 16-frame MCU-paced auto-repeat (eliminating doubled D-Pad taps), and bundle all OpenABL third-party licenses (EDK2, BoringSSL, GPLv3 linking exception, microui, OFL-1.1 fonts). 19 (2026-12-02): keep all Android root-runner script lines <= 238B, check resolved M.CameBack in MenuRun, and fix Vol- + Power menu docs. 18 (2026-12-02): guard DisplayFreezeScanout/DisplayBlit SM8250 MMIO reads on IsSm8250Display(), auto-open Device Model picker on virgin boot #1, add SM8550/QCS8550/QCM8550 (600) DefaultGamepadForChip() fallback.
+pkgrel=21  # 21 (2026-12-03): add SM8550 DPU 9.0 (MDP_BASE 0x0AE01000) hardware TE-synced double-buffered page-flipping across splash_region (0xB8000000) in Efi/Display.c (eliminating screen tearing and Gop->Blt stalls), switch SM8550/SM8750 RSInput MCU report interval from 40ms/7-filter to 10ms/2-filter (100 Hz) with 2ms timer FIFO drain in Efi/Input.c, remove 2-3ms idle spin jitter in MenuRun, and sync /flash/holodor_abl on OTA upgrade. 20 (2026-12-02): drain QUPv3 GENI UART RX FIFO via TPL_CALLBACK UEFI timer in Efi/Input.c, add release debounce + MCU-paced auto-repeat, and bundle third-party licenses. 19 (2026-12-02): keep all Android root-runner script lines <= 238B, check resolved M.CameBack in MenuRun, and fix Vol- + Power menu docs. 18 (2026-12-02): guard DisplayFreezeScanout/DisplayBlit SM8250 MMIO reads on IsSm8250Display(), auto-open Device Model picker on virgin boot #1, add SM8550/QCS8550/QCM8550 (600) DefaultGamepadForChip() fallback.
 pkgdesc="SM8550 (Retroid Pocket Nova / RP6, AYN Odin 2) Holodor ABL (based on OpenABL v1.1) payload + Android-side backup/flash/restore scripts and BootHolodor.apk"
 arch=('any')
 url="https://github.com/transentient/OpenABL"
 license=('GPL-3.0-or-later' 'GPL-2.0-only' 'BSD-2-Clause-Patent' 'BSD-3-Clause' 'MIT' 'OFL-1.1' 'Apache-2.0')
+install=holodor-bootloader-sm8550.install
 provides=('pocknix-bootloader-sm8550')
 conflicts=('pocknix-bootloader-sm8550')
 replaces=('pocknix-bootloader-sm8550')
@@ -30,7 +31,7 @@ source=('abl_signed-SM8550.elf'
         'README.provenance'
         'LICENSE.GPL3'
         'holodor-openabl-v1.1.patch')
-sha256sums=('21d8f7facdf5973bbf8a57961911bc69b1452fbf820fcd96870f677e12ad748d'
+sha256sums=('e1184aa76ba478a82c08da2764ec136af4b7f31f0b176d50870c66561508a37b'
             'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
