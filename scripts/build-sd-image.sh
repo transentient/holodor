@@ -130,7 +130,7 @@ populate_qcom_abl_boot() {
     return 0
   fi
   mkdir -p "${mnt}/holodor_abl"
-  cp "${bl}"/* "${mnt}/holodor_abl/"
+  cp -r "${bl}"/* "${mnt}/holodor_abl/"
   local krel cmdline single_dtb="" ndtb=0 d
   krel="$(cat "${ROOTFS_DIR}/usr/lib/pocknix/kernelrelease" 2>/dev/null || cat "${KOUT}/kernelrelease" 2>/dev/null || echo 'latest')"
   cmdline="$(cat "${ROOTFS_DIR}/usr/lib/pocknix/kernel-cmdline" 2>/dev/null || true)"
