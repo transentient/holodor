@@ -171,6 +171,10 @@ if [ -f "${SHARE}/retroarch.cfg" ] && [ ! -f "${RA_CFG}" ]; then
   sed -e "s/^video_refresh_rate = .*/video_refresh_rate = \"${REFRESH}.000000\"/" \
       -e "s/^video_swap_interval = .*/video_swap_interval = \"${_si}\"/" \
       "${SHARE}/retroarch.cfg" > "${RA_CFG}" 2>/dev/null || true
+elif [ -f "${RA_CFG}" ] && [ "${REFRESH}" -ge 120 ] 2>/dev/null && grep -q '^video_refresh_rate = "60\.000000"' "${RA_CFG}" 2>/dev/null; then
+  _si=$(( REFRESH / 60 )); [ "${_si}" -lt 1 ] && _si=1
+  sed -i -e "s/^video_refresh_rate = .*/video_refresh_rate = \"${REFRESH}.000000\"/" \
+         -e "s/^video_swap_interval = .*/video_swap_interval = \"${_si}\"/" "${RA_CFG}" 2>/dev/null || true
 fi
 
 # --- scan any already-mounted microSD cards (ext4/exfat/vfat under /run/media/deck) ---

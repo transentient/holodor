@@ -15,7 +15,8 @@ conflicts=('pocknix-dxvk2-donor')
 replaces=('pocknix-dxvk2-donor')
 depends=('holodor-steam')
 options=('!strip')
-source=("https://pocknix.shuuri.net/mirror/${_donor}.tar.xz")
+# Upstream source archived alongside at https://holodor.bonesaw.com/sources/tarballs/dxvk-v2.7.1.tar.gz
+source=("https://holodor.bonesaw.com/sources/tarballs/${_donor}.tar.xz")
 sha512sums=('0360fd5c00c16381be4380ea3f7b1f4c4afe6721fef483ad092bfd538bc57b2b4a869a17c084fbc2a795fc99c9dba10cf1a0258910fbb83afbe1a0257cf24962')
 
 package() {

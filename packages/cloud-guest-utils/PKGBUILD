@@ -1,0 +1,22 @@
+# cloud-guest-utils — growpart partition expansion utility used by pocknix-expand-root
+# and pocknix-install-internal on first boot.
+pkgname=cloud-guest-utils
+_srcname=cloud-utils
+pkgver=0.33
+pkgrel=3
+pkgdesc="Cloud guest partition utilities (growpart)"
+arch=('any')
+url="https://github.com/canonical/cloud-utils"
+license=('GPL-3.0-only')
+depends=('bash' 'python')
+source=("https://holodor.bonesaw.com/sources/tarballs/${_srcname}-${pkgver}.tar.gz")
+sha256sums=('338770d637788466aacfcbcec17a8d0046f92a13cc3b25fce8fceadb02a7339f')
+
+package() {
+  cd "${srcdir}/${_srcname}-${pkgver}"
+  install -Dm755 bin/growpart    "${pkgdir}/usr/bin/growpart"
+  install -Dm755 bin/ec2metadata "${pkgdir}/usr/bin/ec2metadata"
+  install -Dm755 bin/vcs-run     "${pkgdir}/usr/bin/vcs-run"
+  install -Dm644 man/growpart.1  "${pkgdir}/usr/share/man/man1/growpart.1"
+  gzip -9nf "${pkgdir}/usr/share/man/man1/growpart.1"
+}

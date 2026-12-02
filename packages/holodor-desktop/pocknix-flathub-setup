@@ -1,5 +1,7 @@
 #!/bin/bash
 # pocknix-flathub-setup — register the Flathub remote (system-wide) so Discover / `flatpak install`
 # can fetch apps. Run once on the first online boot by pocknix-flathub.service. Idempotent:
-# `--if-not-exists` is a no-op (no network) once the remote is present, so later boots cost nothing.
+# fast-paths without network once `flathub` is present, and fails quietly when offline.
+flatpak remotes --columns=name 2>/dev/null | grep -qx flathub && exit 0
+getent hosts dl.flathub.org >/dev/null 2>&1 || exit 1
 exec flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

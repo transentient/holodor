@@ -107,6 +107,29 @@ while [ ! -e "$flag" ] && [ "$i" -lt $(( max * 10 )) ]; do
   sleep 0.1; i=$(( i + 1 ))
 done
 
+# SM8550 Adreno 740 defers GPU init until gpu_init_min_uptime_ms (12000 ms) so
+# ACD voltage rails settle safely. When launching a Vulkan/EGL compositor
+# (Gamescope with Steam installed, or Plasma Desktop), hold the static Plymouth
+# splash across any remaining settle window so the compositor never opens
+# renderD128 early and hits -ENXIO.
+if [ ! -e /home/deck/.no-steam ] && \
+   { [ "$session" = "plasma" ] || [ "$session" = "desktop" ] || \
+     [ -x /home/deck/.local/share/Steam/steamrtarm64/steam ]; } && \
+   [ -r /sys/module/msm/parameters/gpu_init_min_uptime_ms ]; then
+  gpu_min_ms="$(cat /sys/module/msm/parameters/gpu_init_min_uptime_ms 2>/dev/null || echo 0)"
+  case "$gpu_min_ms" in
+    ''|*[!0-9]*|0) ;;
+    *)
+      target_ms=$(( gpu_min_ms + 350 ))
+      while :; do
+        now_ms="$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null || echo "$target_ms")"
+        [ "$now_ms" -ge "$target_ms" ] 2>/dev/null && break
+        sleep 0.1
+      done
+      ;;
+  esac
+fi
+
 if [ -n "$logo_pid" ]; then
   wait "$logo_pid" 2>/dev/null || true
 fi

@@ -18,6 +18,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 git clone -q --depth 1 --branch "v$ver" https://github.com/SteamDeckHomebrew/decky-loader.git "$work/src"
+for p in "$here"/00*.patch; do
+  [ -f "$p" ] || continue
+  patch -Np1 -d "$work/src" -i "$p"
+done
 pnpm=pnpm; command -v pnpm >/dev/null 2>&1 || pnpm="npx -y pnpm@10"
 ( cd "$work/src/frontend" && $pnpm install --frozen-lockfile && $pnpm build )
 

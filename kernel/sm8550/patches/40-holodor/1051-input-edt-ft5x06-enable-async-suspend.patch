@@ -1,0 +1,18 @@
+From: Holodor <holodor@bonesaw.com>
+Subject: [PATCH] input: touchscreen: edt-ft5x06: enable async suspend/resume
+
+edt_ft5x06_ts_resume() sleeps 300 ms waiting for FT5452 reset settle.
+Enable async suspend on the I2C client so system s2idle resume does not
+block synchronously on the touchscreen reset delay.
+---
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -1362,6 +1362,8 @@
+ 		return error;
+ 	}
+ 
++	device_enable_async_suspend(&client->dev);
++
+ 	error = input_register_device(input);
+ 	if (error)
+ 		return error;

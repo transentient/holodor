@@ -1,6 +1,8 @@
 #!/bin/sh
-# Stop the LED animator and extinguish the rings before suspend (save the sleep budget).
+# Stop the LED animator (--no-block avoids deadlocking suspend.target, pkill stops
+# the 30 Hz writer immediately) and extinguish the rings before suspend.
 systemctl --no-block stop pocknix-stick-leds 2>/dev/null || true
+pkill -x pocknix-stick-ledsd 2>/dev/null || true
 for f in /sys/class/leds/rgb:r*/brightness /sys/class/leds/rgb:l*/brightness \
          /sys/class/leds/r:*/brightness /sys/class/leds/l:*/brightness; do
   [ -w "$f" ] && echo 0 > "$f" 2>/dev/null || true

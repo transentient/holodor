@@ -26,7 +26,8 @@ depends=('adwaita-fonts' 'bash' 'cairo' 'filesystem' 'fontconfig' 'freetype2'
          'glib2' 'glibc' 'libdrm' 'libevdev' 'libpng' 'libx11' 'libxkbcommon'
          'pango' 'systemd-libs' 'xkeyboard-config')
 optdepends=('gtk3: x11 renderer')
-source=("http://mirror.archlinuxarm.org/aarch64/extra/plymouth-${pkgver}-${_alarmrel}-aarch64.pkg.tar.xz")
+# Corresponding Source archived alongside at https://holodor.bonesaw.com/sources/tarballs/plymouth-26.134.222.tar.gz
+source=("https://holodor.bonesaw.com/sources/tarballs/plymouth-${pkgver}-${_alarmrel}-aarch64.pkg.tar.xz")
 sha256sums=('f1ff469b87b1421487c77f3247b725dbc8c41ce06a604f738109755e96b72368')
 
 package() {

@@ -41,7 +41,7 @@ for d in /sys/class/power_supply/*/; do
     cur=$(cat "$cc" 2>/dev/null)
     if [ "$bypass" = "1" ]; then
       [ "$cur" = "0" ] || echo 0 > "$cc" 2>/dev/null || true
-    elif [ -e /run/pocknix-bypass-active ]; then
+    elif [ -e /run/pocknix-bypass-active ] || [ "$cur" = "0" ]; then
       max_cc=$(cat "$d/constant_charge_current_max" 2>/dev/null)
       case "$max_cc" in
         ''|*[!0-9]*|0) max_cc=3000000 ;;

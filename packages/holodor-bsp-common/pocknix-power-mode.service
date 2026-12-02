@@ -1,6 +1,6 @@
 [Unit]
 Description=pocknix: re-apply the persisted power mode (cpu/gpu caps) at boot
-After=multi-user.target
+After=basic.target
 
 [Service]
 Type=oneshot

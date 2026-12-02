@@ -816,8 +816,8 @@ done
 # LPASS heal). A Steam that connects while only auto_null exists has been seen deaf for its whole
 # session (the 31 s auto_null window of bsp 29-33 on dock unplug). Also wait, bounded, for a
 # default sink that is not auto_null; cap to 2 s if the system has already been up >= 45 s (e.g.
-# after first-boot Steam bootstrap or session switch) and 5 s on cold boot.
-_sink_max=5
+# after first-boot Steam bootstrap or session switch) and 8 s on cold boot.
+_sink_max=8
 _up_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
 [ "${_up_s:-0}" -ge 45 ] && _sink_max=2
 _sink_t0=$(date +%s)

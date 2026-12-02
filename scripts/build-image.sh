@@ -318,7 +318,7 @@ install_firmware() {
     # under SM8750/**. They are NOT in upstream linux-firmware at all, so the
     # manifest reconcile below cannot supply them. Without these: no wifi, no BT,
     # no audio DSP (v0 shipped exactly that way).
-    local xfw_rev="${ROCKNIX_EXTRA_FIRMWARE_REV:-99e17b0d20fe888ea3b4b100945724090533515f}"
+    local xfw_rev="${ROCKNIX_EXTRA_FIRMWARE_REV:-3e94f9e4442618a4d17634095281ebf82482a6d4}"
     local xfw_tar="${CACHE_DIR}/rocknix-extra-firmware-${xfw_rev}.tar.gz"
     local xfw_dir="${BUILD_DIR}/extra-firmware-${xfw_rev}"
     if [ ! -d "${xfw_dir}/extra-firmware-${xfw_rev}/${ROCKNIX_SOC}" ]; then

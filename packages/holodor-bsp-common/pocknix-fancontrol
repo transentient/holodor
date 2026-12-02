@@ -67,9 +67,10 @@ active_curve() {
   echo "quiet(fallback-from-${m}) $(factory_curve quiet)"
 }
 
-# Take manual PWM control; restore automatic on exit.
+# Enable PWM control; leave PWM enabled at a safe ~27% duty (70/255) on exit
+# rather than writing 0 to pwm1_enable (which disables pwm-fan unconditionally).
 [ -e "${FAN_EN}" ] && echo 1 > "${FAN_EN}" 2>/dev/null
-trap '[ -e "${FAN_EN}" ] && echo 0 > "${FAN_EN}" 2>/dev/null; exit 0' INT TERM
+trap '[ -e "${FAN_EN}" ] && echo 1 > "${FAN_EN}" 2>/dev/null; [ -e "${FAN_PWM}" ] && echo 70 > "${FAN_PWM}" 2>/dev/null; exit 0' INT TERM
 
 LAST="$(cat "${FAN_PWM}" 2>/dev/null || echo 0)"
 case "${LAST}" in ''|*[!0-9]*) LAST=0 ;; esac

@@ -27,13 +27,14 @@ pkgrel=1   # 0.82.0 (2026-10-20): upstream v0.82.0 (new udev device classificati
 pkgdesc="Open source input router and remapper daemon (prebuilt aarch64 release)"
 arch=('aarch64')
 url="https://github.com/ShadowBlip/InputPlumber"
-license=('GPL3')
+license=('GPL-3.0-or-later')
 depends=('systemd' 'libevdev' 'libiio' 'polkit' 'dbus')
 provides=('inputplumber')
 conflicts=('inputplumber')
 # Prebuilt binary: don't strip/lto/etc.
+# Corresponding Source archived at https://holodor.bonesaw.com/sources/tarballs/InputPlumber-v0.82.0.tar.gz
 options=('!strip' '!debug' '!lto')
-source=("inputplumber-aarch64-${pkgver}.tar.gz::https://github.com/ShadowBlip/InputPlumber/releases/download/v${pkgver}/inputplumber-aarch64.tar.gz")
+source=("inputplumber-aarch64-${pkgver}.tar.gz::https://holodor.bonesaw.com/sources/tarballs/inputplumber-aarch64-${pkgver}.tar.gz")
 # From the release's inputplumber-aarch64.tar.gz.sha256.txt sidecar, verified 2026-10-20.
 sha256sums=('2695fc677f2ec1945a642e530029105d78be7d3058f412f31e83c37be5c9eeea')
 
@@ -56,8 +57,8 @@ package() {
   # 20260927 booted with an Xbox mapping and A/B swapped. pocknix-bsp-sm8750 shadows the known
   # upstream files with stubs in /etc/inputplumber/devices.d; this guard fails the build when a
   # NEW upstream file matches our device-tree compatibles so the bump cannot ship unnoticed.
-  local _ours='ayn,odin3|ayn,odin2|ayn,odin2mini|ayn,odin2portal|AYN Odin 3|AYN Odin 2|Retroid Pocket 6'
-  local _shadowed='50-ayn_odin3.yaml 50-ayn_odin2.yaml 50-ayn_odin2_mini.yaml 50-retroid_pocket6.yaml'   # keep in sync with pocknix-bsp-sm8750
+  local _ours='ayn,odin3|ayn,odin2|ayn,odin2mini|ayn,odin2portal|ayn,thor|AYN Odin 3|AYN Odin 2|AYN Thor|Retroid Pocket 6'
+  local _shadowed='50-ayn_odin3.yaml 50-ayn_odin2.yaml 50-ayn_odin2_mini.yaml 50-ayn_thor.yaml 50-ayn_thor_lite.yaml 50-retroid_pocket6.yaml'   # keep in sync with pocknix-bsp-sm8550/sm8750
   local f hit=0
   for f in "${pkgdir}"/usr/share/inputplumber/devices/*.yaml; do
     grep -qE "${_ours}" "${f}" || continue

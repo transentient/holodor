@@ -35,7 +35,7 @@ for _dc in /usr/lib/pocknix/device.conf /etc/pocknix/device.conf; do
 done
 
 ROTATE="${POCKNIX_ROTATE:-${POCKNIX_DESKTOP_ROTATE:-left}}"
-SCALE="${POCKNIX_SCALE:-${POCKNIX_DESKTOP_SCALE:-2.5}}"
+SCALE="${POCKNIX_SCALE:-${POCKNIX_DESKTOP_SCALE:-1.5}}"
 OUTPUT="${POCKNIX_OUTPUT:-}"
 
 have() { command -v "$1" >/dev/null 2>&1; }

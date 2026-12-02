@@ -340,6 +340,8 @@ EOF
   # Desktop (Plasma Mobile) session: register the Flathub remote on the first online boot so
   # Discover/flatpak can install apps. Harmless in game-only use (oneshot, no-op once added).
   chroot "${root}" systemctl enable pocknix-flathub.service 2>/dev/null || true
+  # NetworkManager + iwd own networking exclusively; mask systemd-networkd so it never runs alongside them.
+  chroot "${root}" systemctl mask systemd-networkd.service systemd-networkd.socket 2>/dev/null || true
   # getty@tty1 must NOT wait for plymouth-quit-wait: the splash quit itself waits for the
   # deck session's ready flag (pocknix-cutscene-wait), so upstream's After= would deadlock
   # into the fail-safe. A drop-in cannot remove an After= entry, so ship an instance unit

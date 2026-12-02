@@ -122,7 +122,7 @@
 
 &pm8550b_hv_haptics {
 	/delete-property/ qcom,use-erm;
-	qcom,vmax-mv = <2600>;
+	qcom,vmax-mv = <1300>;
 
 	effect_0 {
 		qcom,wf-pattern-data =  <0x11f 0x00 0x00>,
@@ -133,34 +133,44 @@
 					<0x15f 0x00 0x00>,
 					<0x13f 0x00 0x00>,
 					<0x11f 0x00 0x00>;
-		qcom,wf-vmax-mv = <2600>;
+		qcom,wf-vmax-mv = <1300>;
 		qcom,wf-auto-res-disable;
 	};
 
 	effect_1 {
-		qcom,wf-vmax-mv = <2600>;
+		qcom,wf-vmax-mv = <1300>;
 		qcom,wf-auto-res-disable;
 	};
 
 	effect_2 {
-		qcom,wf-vmax-mv = <2600>;
+		qcom,wf-vmax-mv = <1300>;
 		qcom,wf-auto-res-disable;
 	};
 
 	effect_3 {
-		qcom,wf-vmax-mv = <2600>;
+		qcom,wf-vmax-mv = <1300>;
 		qcom,wf-auto-res-disable;
 	};
 
 	effect_4 {
-		qcom,wf-vmax-mv = <2600>;
+		qcom,wf-vmax-mv = <1300>;
 		qcom,wf-auto-res-disable;
 	};
 
 	effect_5 {
-		qcom,wf-vmax-mv = <2600>;
+		qcom,wf-vmax-mv = <1300>;
 		qcom,wf-auto-res-disable;
 	};
+
+	primitive_0 { qcom,wf-vmax-mv = <1300>; };
+	primitive_1 { qcom,wf-vmax-mv = <1300>; };
+	primitive_2 { qcom,wf-vmax-mv = <1300>; };
+	primitive_3 { qcom,wf-vmax-mv = <1300>; };
+	primitive_4 { qcom,wf-vmax-mv = <1300>; };
+	primitive_5 { qcom,wf-vmax-mv = <1300>; };
+	primitive_6 { qcom,wf-vmax-mv = <1300>; };
+	primitive_7 { qcom,wf-vmax-mv = <1300>; };
+	primitive_8 { qcom,wf-vmax-mv = <1300>; };
 };
 
 &{/gpio-keys} {
@@ -380,7 +390,7 @@
 };
 
 &i2c_hub_3 {
-	clock-frequency = <100000>;
+	clock-frequency = <400000>;
 	status = "okay";
 	touchscreen@38 {
 		compatible = "focaltech,ft5452", "focaltech,ft5426";

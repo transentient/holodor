@@ -96,7 +96,10 @@ cat > "${OUT}" <<HTMLEOF
   <h1 class="visually-hidden">Holodor</h1>
   <p class="sub">A SteamOS-like Linux for handhelds. Boots from an SD card next to Android. Pick your device:</p>
 ${cards}
-  <footer>Source, issues and the install guides: <a href="${REPO_URL}">${REPO_URL}</a>. Generated $(date -u +%Y-%m-%d).</footer>
+  <footer>
+    <p>Source, issues and install guides: <a href="${REPO_URL}">${REPO_URL}</a> · Bootloader fork: <a href="https://github.com/transentient/OpenABL">OpenABL</a> · Archived upstream sources &amp; GPL written offer: <a href="${BASE}/sources/index.html">${BASE}/sources/</a> (licensed under GPL-2.0 / GPL-3.0 and respective component licenses).</p>
+    <p>Holodor character, logo &amp; icon artwork by <strong>ssalmon</strong> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Generated $(date -u +%Y-%m-%d).</p>
+  </footer>
 </main>
 </body>
 </html>

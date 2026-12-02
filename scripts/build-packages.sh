@@ -259,7 +259,7 @@ Update one to match the other."
   for p in "${built_pkgs[@]}"; do
     base="$(basename "${p}")"
     base="${base%-*}"; base="${base%-*}"; base="${base%-*}"  # strip -<ver>-<rel>-<arch>.pkg.tar.*
-    rm -f "${LOCALREPO}/${base}"-[0-9]*.pkg.tar.* "${LOCALREPO}/${base}"-*:*.pkg.tar.* 2>/dev/null || true
+    rm -f "${LOCALREPO}/${base}"-[0-9]*.pkg.tar.* "${LOCALREPO}/${base}"-[0-9]*:*.pkg.tar.* 2>/dev/null || true
   done
   cp "${built_pkgs[@]}" "${LOCALREPO}/"
   # Register exactly the artifacts just built (NOT *.pkg.tar.* — re-adding the whole repo
@@ -391,7 +391,7 @@ main() {
       while IFS= read -r p; do
         [ -n "${p}" ] || continue
         base="$(basename "${p}")"; base="${base%-*}"; base="${base%-*}"; base="${base%-*}"
-        for af in "${LOCALREPO}/${base}"-[0-9]*.pkg.tar.* "${LOCALREPO}/${base}"-*:*.pkg.tar.*; do
+        for af in "${LOCALREPO}/${base}"-[0-9]*.pkg.tar.* "${LOCALREPO}/${base}"-[0-9]*:*.pkg.tar.*; do
           [ -e "${af}" ] || continue
           stale+=("${base}  (localrepo still has $(basename "${af}"))"); had=1
         done

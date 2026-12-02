@@ -5,7 +5,9 @@
 - **Upstream project & copyright**:
   - [OpenHandheldCollective/OpenABL](https://github.com/OpenHandheldCollective/OpenABL) (`v1.1`, Copyright (C) 2026-present Open Handheld Collective, licensed under `GPL-3.0-or-later`), which builds upon [ROCKNIX/abl](https://github.com/ROCKNIX/abl) (`GPL-3.0-or-later`) and [Code Aurora / Linaro QcomModulePkg](https://git.codelinaro.org/clo/la/abl/tianocore/edk2) (`BSD-2-Clause-Patent`).
 - **Complete Corresponding Source (GPLv3 §6)**:
-  - Public fork repository: [https://github.com/transentient/OpenABL](https://github.com/transentient/OpenABL)
+  - Public fork repository: [https://github.com/transentient/OpenABL](https://github.com/transentient/OpenABL) (tag `holodor-20261202`, commit `daa21fb`)
+  - Archived upstream build dependencies (`edk2`, `BoringSSL`, `microui`, `qtestsign`): `https://holodor.bonesaw.com/sources/openabl/openabl-deps-v1.1.tar.zst`
+  - Third-party component licenses (`EDK2`, `BoringSSL`, `GPL-3.0-linking-source-exception`, `microui`, `Montserrat`/`SourceHanSans` OFL-1.1): included alongside this file in `licenses/`
   - Complete source patch against upstream `v1.1` (shipped alongside this file in `/flash/holodor_abl/holodor-openabl-v1.1.patch` and in the main repository at [`scripts/holodor-openabl-v1.1.patch`](../../scripts/holodor-openabl-v1.1.patch))
   - Build script & generated pixel-art headers: [`scripts/build-openabl.sh`](../../scripts/build-openabl.sh), [`scripts/import-ssalmon-art.py`](../../scripts/import-ssalmon-art.py), [`assets/ssalmon/OpenAblWordmarkArt.h`](../../assets/ssalmon/OpenAblWordmarkArt.h), and [`assets/ssalmon/OpenAblSplashArt.h`](../../assets/ssalmon/OpenAblSplashArt.h) in [https://github.com/transentient/holodor](https://github.com/transentient/holodor)
 - **Summary of Holodor modifications (2026-10 / 2026-11, GPLv3 §5a)**:

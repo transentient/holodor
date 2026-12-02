@@ -1,0 +1,32 @@
+Holodor OS — Open Source Code & Written Offer for Corresponding Source
+======================================================================
+
+Holodor OS includes free and open-source software licensed under the GNU
+General Public License version 2 (GPL-2.0), GNU General Public License
+version 3 (GPL-3.0), GNU Lesser General Public License versions 2.1 and 3
+(LGPL-2.1 / LGPL-3.0), Mozilla Public License 2.0 (MPL-2.0), and permissive
+licenses (MIT, BSD, Apache-2.0, Zlib, CC-BY-4.0, OFL-1.1). Standard license
+texts are installed on-device under /usr/share/licenses/.
+
+Primary Source Repositories:
+  * Holodor OS build system, Linux kernel patchsets, device trees & packages:
+    https://github.com/transentient/holodor
+  * Holodor ABL bootloader (OpenABL fork, GPL-3.0-or-later + linking exception):
+    https://github.com/transentient/OpenABL
+  * Archived upstream source tarballs for custom [holodor] packages & OpenABL:
+    https://holodor.bonesaw.com/sources/
+
+3-Year Written Offer (GPLv2 Section 3(b) / GPLv3 Section 6(b) / LGPLv2.1 Section 4):
+For a period of at least three (3) years from the date you received a Holodor
+OS binary image or package, the Holodor project will provide a complete
+machine-readable copy of the Corresponding Source code for any GPL, LGPL, or
+MPL licensed binary component distributed by Holodor, at no charge beyond the
+cost of physically performing source distribution (free via electronic download),
+upon request submitted via:
+  * GitHub Issues: https://github.com/transentient/holodor/issues
+  * Email:         holodor@bonesaw.com
+
+Artwork Attribution:
+  * Boot splash animation, header wordmark, character art, and app icon by
+    ssalmon (https://ssalmon-px.carrd.co/), licensed under Creative Commons
+    Attribution 4.0 International (CC BY 4.0: https://creativecommons.org/licenses/by/4.0/).

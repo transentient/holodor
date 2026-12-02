@@ -6,15 +6,15 @@
 # scripts/build-openabl.sh and scripts/holodor-openabl-v1.1.patch; standalone
 # fork repo at https://github.com/transentient/OpenABL) together with
 # Android-side backup/flash/restore scripts and BootHolodor.apk under
-# /usr/share/bootloader/rocknix_abl/ so build-sd-image.sh copies them onto the SD
-# FAT partition (/flash/rocknix_abl/). See README.provenance for full details.
+# /usr/share/bootloader/holodor_abl/ so build-sd-image.sh copies them onto the SD
+# FAT partition (/flash/holodor_abl/). See README.provenance for full details.
 pkgname=holodor-bootloader-sm8550
 pkgver=1.1.9
-pkgrel=19  # 19 (2026-12-02): keep all Android root-runner script lines <= 238B (Retroid/AYN pservice 250B line-slot cap), check resolved M.CameBack in MenuRun, and fix Vol- + Power menu docs. 18 (2026-12-02): guard DisplayFreezeScanout/DisplayBlit SM8250 MMIO reads on IsSm8250Display(), auto-open Device Model picker on virgin boot #1 (MENU_START_RESULT_NO_MODEL) and focus Start after first model selection, add SM8550/QCS8550/QCM8550 (600) DefaultGamepadForChip() fallback + ChipInfo 600, and harden backup/flash/restore scripts. 17 (2026-11-26): stop discarding buffered UART bytes in InputKeysPoll after >150 ms scans, skip redundant LearnModelRotation drive scans when model rotation is cached, raise settings save debounce to 1200 ms, skip ConOut->ClearScreen before StartImage, and add SM8250 DisplayFreezeScanout(). 16 (2026-11-26): preserve BIT(1) UART_RX_STALE_CHAR_EN in GeniUartInit SE_UART_RX_TRANS_CFG (0x280), guard InputKeysConfigureGamepad teardown when Boot Source is USB, anchor Menu.Scroll when dynamic rows hide/show, debounce settings saves (300 ms), process gamepad buttons per RX frame, and cycle settings backward on Left / forward on Right. 15 (2026-11-10): 16x16 L1-tiled rotation in PresentArea + SM8250 hardware TE sync and double-buffered page-flipping in DisplayBlit. 14 (2026-11-06): install bootloader folder to /usr/share/bootloader/holodor_abl (/flash/holodor_abl on SD) instead of rocknix_abl. 13 (2026-11-05): enlarge OpenABL header/boot wordmark scale (6x in header, 9x on booting screen), default CustomLogo=TRUE, infer single-DTB ModelRotation and default SM8750 portrait panels to 90 deg, fix MenuBootSplash rotation precedence, and hold Act 1 boot splash for at least 2s before handover. 12 (2026-10-31): integrate ssalmon C2 pixel-art OpenABL wordmark (OpenAblWordmarkArt.h / OpenAblSplashArt.h) and BootHolodor.apk Favicon_02 icon, honor legacy BootMode in VariablesRestoreFromDevinfo even before OablSettings is initialized, and bundle LICENSE.GPL3 + holodor-openabl-v1.1.patch in rocknix_abl/. 11 (2026-10-30): restore park-display on sm8550 in build.sh so StandardBoot (/Image.gz) parks XBL's display controller at ExitBootServices instead of hanging on splash.bmp, and gate GENI UART gamepad on devicetree config (DtGamepadConfig, OpenABL PR #41). 10 (2026-10-29): run QuirksSdccUhs unconditionally in Early() even when Volume Down is held, keep ACMD41 retry count at 800 (4.0s), refresh removable SD slots via zero-byte ReadBlocks (CMD13) in QuirksPrepareStorage and DeviceInfo, and enable sd-diagnostics. 9 (2026-10-29): D-Pad-only navigation (no face buttons or analog sticks), Power-button-only boot/reboot/power-off actions, rising-edge + release-debounced settings cycling + stale RX FIFO flush after FillEntries, Moorechip board-ID safety gating (0x1f HDK), and Japanese + Russian language support. 8 (2026-10-28): fix EFI_TLMM_PROTOCOL_GUID (0xad9aec18...) and Revision field in Efi/Input.c so GENI UART gamepad initialization succeeds in the OpenABL menu. 7 (2026-10-28): fix gamepad A/B + Left/Right directional navigation in OpenABL, restore original "OpenABL" header/splash branding, add BLS Type #1 boot image delegation for "Start   Holodor OS", and add Chip IDs 519/536/601/618 to mXpcChips/Carveouts/UsbHost. 6 (2026-10-27): rename pocknix-bootloader-sm8550 -> holodor-bootloader-sm8550 (provides/replaces/conflicts old name), add gamepad navigation in OpenABL menu + "Holodor ABL (based on OpenABL)" attribution, and add README.provenance.
+pkgrel=20  # 20 (2026-12-02): drain QUPv3 GENI UART RX FIFO via 4ms TPL_CALLBACK UEFI timer in Efi/Input.c (preventing 16-word FIFO overflow and skipped D-Pad presses across rotated Gop->Blt frames), add 25ms / 2-frame release debounce + 450ms / 16-frame MCU-paced auto-repeat (eliminating doubled D-Pad taps), and bundle all OpenABL third-party licenses (EDK2, BoringSSL, GPLv3 linking exception, microui, OFL-1.1 fonts). 19 (2026-12-02): keep all Android root-runner script lines <= 238B, check resolved M.CameBack in MenuRun, and fix Vol- + Power menu docs. 18 (2026-12-02): guard DisplayFreezeScanout/DisplayBlit SM8250 MMIO reads on IsSm8250Display(), auto-open Device Model picker on virgin boot #1, add SM8550/QCS8550/QCM8550 (600) DefaultGamepadForChip() fallback.
 pkgdesc="SM8550 (Retroid Pocket Nova / RP6, AYN Odin 2) Holodor ABL (based on OpenABL v1.1) payload + Android-side backup/flash/restore scripts and BootHolodor.apk"
 arch=('any')
 url="https://github.com/transentient/OpenABL"
-license=('GPL-3.0-or-later' 'GPL-2.0-only')
+license=('GPL-3.0-or-later' 'GPL-2.0-only' 'BSD-2-Clause-Patent' 'BSD-3-Clause' 'MIT' 'OFL-1.1' 'Apache-2.0')
 provides=('pocknix-bootloader-sm8550')
 conflicts=('pocknix-bootloader-sm8550')
 replaces=('pocknix-bootloader-sm8550')
@@ -30,7 +30,7 @@ source=('abl_signed-SM8550.elf'
         'README.provenance'
         'LICENSE.GPL3'
         'holodor-openabl-v1.1.patch')
-sha256sums=('119dfda48196a3d88b40c460069b3438d0c847e3234dd58b85710af35dbcd9a5'
+sha256sums=('21d8f7facdf5973bbf8a57961911bc69b1452fbf820fcd96870f677e12ad748d'
             'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
@@ -39,12 +39,17 @@ prepare() {
 
 package() {
   local dst="${pkgdir}/usr/share/bootloader/holodor_abl"
-  install -dm755 "${dst}"
+  install -dm755 "${dst}" "${dst}/licenses" "${pkgdir}/usr/share/licenses/${pkgname}"
   local f
   for f in abl_signed-SM8550.elf abl_signed-SM8550.elf.sha256 backup_abl.sh flash_abl.sh \
            restore_backup_abl.sh boot_holodor.sh BootHolodor.apk README.txt README.provenance \
            LICENSE.GPL3 holodor-openabl-v1.1.patch; do
     install -Dm644 "${srcdir}/${f}" "${dst}/${f}"
+  done
+  for f in "${startdir}/licenses/"*; do
+    [ -f "${f}" ] || continue
+    install -Dm644 "${f}" "${dst}/licenses/$(basename "${f}")"
+    install -Dm644 "${f}" "${pkgdir}/usr/share/licenses/${pkgname}/$(basename "${f}")"
   done
   install -Dm644 "${srcdir}/LICENSE.GPL3"      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.GPL3"
   install -Dm644 "${srcdir}/README.provenance" "${pkgdir}/usr/share/licenses/${pkgname}/README.provenance"

@@ -1,6 +1,6 @@
 [Unit]
 Description=pocknix: keep games on the fast cores (big.LITTLE SoCs)
-After=multi-user.target
+After=basic.target
 
 [Service]
 Type=simple

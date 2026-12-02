@@ -12,7 +12,7 @@ RemainAfterExit=yes
 # network-online.target fires before DNS is usable on some boots (flatpakrepo fetch fails
 # with a resolver error); retry instead of leaving the remote unregistered until a reboot.
 Restart=on-failure
-RestartSec=30
+RestartSec=120
 
 [Install]
 WantedBy=multi-user.target

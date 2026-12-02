@@ -2,7 +2,7 @@
 # Retroid Pocket 6 (+TOP-DPAD), AYN Odin 2 / Mini / Portal.
 pkgname=holodor-bsp-sm8550
 pkgver=0.2.0
-pkgrel=20   # 20 (2026-12-02): add vt.global_cursor_default=0 + audit=0 to kernel-cmdline, set POCKNIX_GPU_MIN_FREQ=475000000 + POCKNIX_DESKTOP_REFRESH_MHZ=120000 in rp6.conf/rpnova.conf, and fix DT invert-{x,y,rx,ry} center sign in pocknix-input-calibration (RP6 TOP-DPAD & Odin 2). 19 (2026-12-01): 002-audio-quiesce (pre/post): pass --no-block to systemctl stop pocknix-audio-unpark.service so systemd-sleep never blocks behind an active suspend.target transaction. 18 (2026-11-16): 002-audio-quiesce (pre): load pocknix_sleep_null without binding sink_properties=device.id to Built-in Audio so node creation at 100% volume never triggers OnAudioDeviceVolumeChanged / Steam's #1a9fff VolumePopin bar at (top:8px, left:8px) across sleep/wake. / 16 (2026-11-14): 002-audio-quiesce + pocknix-audio-unpark: switch from runuser PAM to setpriv and unpark synchronously during post/002-audio-quiesce before PrepareForSleep(false) fires so pocknix_sleep_null never unloads mid-way through Steam's wake system sound. / 15 (2026-11-14): pocknix-audio-unpark: collapse 9 sequential runuser PAM invocations (~1.4 s overhead) into a single deck shell with a 120 ms post-suspend settle so speakers un-suspend within ~0.3-0.4 s of screen wake. / 14 (2026-11-13): 002-audio-quiesce: move post-wake unpark into /usr/lib/pocknix/pocknix-audio-unpark (avoiding systemd-run ExecStart ${...} expansion), stop calling pactl move-sink-input (avoiding WirePlumber stream-properties pins to pocknix_sleep_null), bind pocknix_sleep_null to the sound card's device.id so Steam hides it from Output Device, and hold hardware sinks suspended until pocknix-audio-unpark runs. / 13 (2026-11-13): 002-audio-quiesce: hold pocknix_sleep_null in transient unit (pocknix-audio-unpark) until systemd-suspend finishes + 750 ms.
+pkgrel=21   # 21 (2026-12-02): set POCKNIX_DESKTOP_SCALE=1.5 across 1080p boards + POCKNIX_PANEL_REFRESH=120 on rp6/rpnova, add AYN Thor to 01-rsinput-controller.yaml + shadow 50-ayn_thor{,_lite}.yaml, order pocknix-stick-leds.service After=basic.target, fetch aw883xx_acf_rpnova.bin from external firmware mirror instead of git, and install Linaro BSD-3-Clause topology notice. 20 (2026-12-02): add vt.global_cursor_default=0 + audit=0 to kernel-cmdline, set POCKNIX_GPU_MIN_FREQ=475000000 + POCKNIX_DESKTOP_REFRESH_MHZ=120000 in rp6.conf/rpnova.conf, and fix DT invert-{x,y,rx,ry} center sign in pocknix-input-calibration (RP6 TOP-DPAD & Odin 2). 19 (2026-12-01): 002-audio-quiesce (pre/post): pass --no-block to systemctl stop pocknix-audio-unpark.service so systemd-sleep never blocks behind an active suspend.target transaction. 18 (2026-11-16): 002-audio-quiesce (pre): load pocknix_sleep_null without binding sink_properties=device.id to Built-in Audio so node creation at 100% volume never triggers OnAudioDeviceVolumeChanged / Steam's #1a9fff VolumePopin bar at (top:8px, left:8px) across sleep/wake. / 16 (2026-11-14): 002-audio-quiesce + pocknix-audio-unpark: switch from runuser PAM to setpriv and unpark synchronously during post/002-audio-quiesce before PrepareForSleep(false) fires so pocknix_sleep_null never unloads mid-way through Steam's wake system sound. / 15 (2026-11-14): pocknix-audio-unpark: collapse 9 sequential runuser PAM invocations (~1.4 s overhead) into a single deck shell with a 120 ms post-suspend settle so speakers un-suspend within ~0.3-0.4 s of screen wake. / 14 (2026-11-13): 002-audio-quiesce: move post-wake unpark into /usr/lib/pocknix/pocknix-audio-unpark (avoiding systemd-run ExecStart ${...} expansion), stop calling pactl move-sink-input (avoiding WirePlumber stream-properties pins to pocknix_sleep_null), bind pocknix_sleep_null to the sound card's device.id so Steam hides it from Output Device, and hold hardware sinks suspended until pocknix-audio-unpark runs. / 13 (2026-11-13): 002-audio-quiesce: hold pocknix_sleep_null in transient unit (pocknix-audio-unpark) until systemd-suspend finishes + 750 ms.
 pkgdesc="Holodor board support: SM8550 family (RP Nova, RP6, Odin 2 family) — runtime board dispatch, input map, suspend quirks, audio UCM & topology"
 arch=('any')
 url="https://github.com/transentient/holodor"
@@ -19,7 +19,7 @@ source=('device.conf'
         '01-rsinput-controller.yaml' 'sm8550-gamepad.yaml'
         'AYN-Odin2.conf' 'SM8550-RetroidPocket-I2S.conf' 'HiFi.conf'
         'SM8550-RetroidPocket-I2S-tplg.bin'
-        'aw883xx_acf_rpnova.bin'
+        'aw883xx_acf_rpnova.bin::https://holodor.bonesaw.com/sources/firmware/sm8550-rpnova-aw883xx_acf.bin'
         '10-pocknix-deeponly.conf' '30-pocknix-cpuidle.conf'
         '50-no-sink-suspend.conf' '52-pocknix-default-volume.conf'
         '99-wcd938x-nosleep.rules'
@@ -27,8 +27,11 @@ source=('device.conf'
         'kernel-cmdline'
         'pocknix-stick-leds' 'pocknix-stick-ledsd' 'pocknix-stick-leds.service'
         '50-holodor-ip-stub.yaml'
-        'pocknix-input-calibration' 'pocknix-input-calibration.service')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'pocknix-input-calibration' 'pocknix-input-calibration.service'
+        'BSD-3-Clause.txt')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
+            'dde6f9678409c764fdfb3b3daadff6fcccff60d30c7bc0bd86534b685d65eaad'
+            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm644 "${srcdir}/device.conf" "${pkgdir}/usr/lib/pocknix/device.conf"
@@ -79,7 +82,7 @@ package() {
   # Shadow InputPlumber's built-in configs (same filenames, /etc wins): our
   # 01-rsinput-controller.yaml owns this family.
   local stub
-  for stub in 50-retroid_pocket_nova.yaml 50-retroid_pocket6.yaml 50-ayn_odin2.yaml 50-ayn_odin2_mini.yaml 50-ayn_odin3.yaml; do
+  for stub in 50-retroid_pocket_nova.yaml 50-retroid_pocket6.yaml 50-ayn_odin2.yaml 50-ayn_odin2_mini.yaml 50-ayn_odin3.yaml 50-ayn_thor.yaml 50-ayn_thor_lite.yaml; do
     install -Dm644 "${srcdir}/50-holodor-ip-stub.yaml" "${pkgdir}/etc/inputplumber/devices.d/${stub}"
   done
 
@@ -93,10 +96,12 @@ package() {
   install -Dm755 "${srcdir}/pocknix-audio-unpark" \
     "${pkgdir}/usr/lib/pocknix/pocknix-audio-unpark"
   install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
+  install -Dm644 "${srcdir}/BSD-3-Clause.txt" "${pkgdir}/usr/share/licenses/${pkgname}/BSD-3-Clause.txt"
   cat > "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.firmware" <<'EOF'
-Board scripts and configurations in holodor-bsp-sm8550 are licensed under GPL-2.0-only.
-ALSA UCM configurations are adapted from alsa-ucm-conf / ROCKNIX (BSD-3-Clause).
-Bundled audio topology and amplifier calibration binaries (SM8550-RetroidPocket-I2S-tplg.bin,
-aw883xx_acf_rpnova.bin) are redistributable hardware firmware for Qualcomm SM8550 / Retroid Pocket.
+Board scripts and configurations in holodor-bsp-sm8550: GPL-2.0-only.
+ALSA UCM configurations (adapted from alsa-ucm-conf / ROCKNIX) and AudioReach topology
+(SM8550-RetroidPocket-I2S-tplg.bin, Copyright (c) Linaro Limited): BSD-3-Clause (see BSD-3-Clause.txt).
+Amplifier calibration data (aw883xx_acf.bin): proprietary OEM hardware calibration profile for
+Awinic AW883xx on Retroid Pocket Nova, fetched externally during package assembly.
 EOF
 }

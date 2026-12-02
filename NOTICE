@@ -1,0 +1,33 @@
+Holodor OS — Upstream Project & Artwork Attribution Notice
+==========================================================
+
+Holodor builds upon the work of several open-source handheld Linux projects and
+contributors:
+
+1. pocknix-os
+   Copyright (C) shuuri-labs and contributors (https://github.com/shuuri-labs/pocknix-os)
+   Licensed under GPL-2.0-only (build infrastructure, session & BSP scripts).
+
+2. ROCKNIX
+   Copyright (C) ROCKNIX team and contributors (https://github.com/ROCKNIX/distribution)
+   Licensed under GPL-2.0-only (Qualcomm SM8250 / SM8550 / SM8750 kernel patch stacks,
+   device trees, ALSA UCM profiles, and Android ABL helper script templates).
+
+3. ArmadaOS
+   Copyright (C) ArmadaOS contributors
+   Licensed under GPL-2.0-only (ARM64 Steam / gamescope / Decky integration patterns).
+
+4. OpenABL
+   Copyright (C) 2026-present Open Handheld Collective (https://github.com/OpenHandheldCollective/OpenABL)
+   Licensed under GPL-3.0-or-later with linking exception for EDK2 / BoringSSL
+   (Holodor fork: https://github.com/transentient/OpenABL).
+
+5. Original Artwork & Branding
+   Holodor character, boot splash, wordmark, and app icons by ssalmon, licensed under
+   Creative Commons Attribution 4.0 International (CC BY 4.0):
+   https://creativecommons.org/licenses/by/4.0/
+
+6. Corresponding Source & Written Offer
+   Complete source code for Holodor's kernel trees, patches, scripts, and packages is
+   published at https://github.com/transentient/holodor, with archived upstream source
+   tarballs mirrored at https://holodor.bonesaw.com/sources/.

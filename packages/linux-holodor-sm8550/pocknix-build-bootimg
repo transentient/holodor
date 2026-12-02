@@ -88,6 +88,18 @@ write_bls_and_logo() {
   if [ -r "$FLASH/loader/entries/holodor.conf" ]; then
     prev_dtb="$(sed -n 's/^devicetree //p' "$FLASH/loader/entries/holodor.conf" | head -1)"
   fi
+  if [ -z "$prev_dtb" ] && [ "$ndtb" -gt 1 ] && [ -r /sys/firmware/devicetree/base/compatible ]; then
+    local _compat _d
+    _compat="$(tr '\0' '\n' < /sys/firmware/devicetree/base/compatible | head -1)"
+    if [ -n "$_compat" ]; then
+      for _d in "$tmp/dtbs"/*.dtb; do
+        if strings "$_d" 2>/dev/null | grep -Fxq "$_compat"; then
+          prev_dtb="/dtbs/$(basename "$_d")"
+          break
+        fi
+      done
+    fi
+  fi
   mount -o remount,rw "$FLASH" 2>/dev/null || true
   cp -f "$tmp/Image.gz" "$FLASH/Image.gz.new" && mv -f "$FLASH/Image.gz.new" "$FLASH/Image.gz"
   cp -f "$tmp/ramdisk" "$FLASH/initrd.img.new" && mv -f "$FLASH/initrd.img.new" "$FLASH/initrd.img"

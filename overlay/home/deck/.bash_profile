@@ -64,6 +64,25 @@ if [ "$(tty)" = "/dev/tty1" ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "${HOME}
       printf '\033[?25l\033[2J\033[H'
     fi
     pocknix_boot_handoff=0
+    # Belt-and-suspenders guard for SM8550 gpu_init_min_uptime_ms (12000 ms): if
+    # plymouthd exited early or wasn't active, wait until Adreno ACD settle has
+    # elapsed before spawning Gamescope or KWin.
+    if [ -r /sys/module/msm/parameters/gpu_init_min_uptime_ms ] && \
+       { [ "${POCKNIX_SESSION}" = "plasma" ] || [ "${POCKNIX_SESSION}" = "desktop" ] || \
+         [ -x "${HOME}/.local/share/Steam/steamrtarm64/steam" ]; }; then
+      _gpu_min_ms="$(cat /sys/module/msm/parameters/gpu_init_min_uptime_ms 2>/dev/null || echo 0)"
+      case "${_gpu_min_ms}" in
+        ''|*[!0-9]*|0) ;;
+        *)
+          _target_ms=$(( _gpu_min_ms + 250 ))
+          while :; do
+            _now_ms="$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null || echo "${_target_ms}")"
+            [ "${_now_ms}" -ge "${_target_ms}" ] 2>/dev/null && break
+            sleep 0.1
+          done
+          ;;
+      esac
+    fi
     case "${POCKNIX_SESSION}" in
       plasma|desktop) command -v pocknix-desktop >/dev/null 2>&1 && pocknix-desktop >"${POCKNIX_SESSION_LOG}" 2>&1 ;;
       *)              command -v pocknix-steam   >/dev/null 2>&1 && pocknix-steam   >"${POCKNIX_SESSION_LOG}" 2>&1 ;;
@@ -87,6 +106,7 @@ if [ "$(tty)" = "/dev/tty1" ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "${HOME}
         echo "        (session output is in ${POCKNIX_SESSION_LOG})" >&2
         break
       fi
+      sleep 1
     else
       pocknix_fastfails=0
     fi

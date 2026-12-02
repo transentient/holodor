@@ -1,0 +1,62 @@
+--- a/frontend/src/errorboundary-hook.tsx
++++ b/frontend/src/errorboundary-hook.tsx
+@@ -75,9 +75,7 @@
+ 
+     this.errorBoundaryPatch = replacePatch(ErrorBoundary.prototype, 'render', function (this: any) {
+       if (this.state._deckyForceRerender) {
+-        const stateClone = { ...this.state, _deckyForceRerender: null };
+-        this.setState(stateClone);
+-        return null;
++        return callOriginal;
+       }
+       // yoinked from valve error boundary
+       if (this.state.error && this.props.errorKey == this.state.lastErrorKey) {
+@@ -101,8 +99,26 @@
+       return callOriginal;
+     });
+     // Small hack that gives us a lot more flexibility to force rerenders.
+-    ErrorBoundary.prototype._deckyForceRerender = function (this: any) {
+-      this.setState({ ...this.state, _deckyForceRerender: true });
++    ErrorBoundary.prototype._deckyForceRerender = function (this: any, targetFiber?: any) {
++      const ALL_LANES = 0x3fffffff;
++      for (let f = targetFiber; f; f = f.return) {
++        f.lanes = (f.lanes || 0) | ALL_LANES;
++        f.childLanes = (f.childLanes || 0) | ALL_LANES;
++        if (f.alternate) {
++          f.alternate.lanes = (f.alternate.lanes || 0) | ALL_LANES;
++          f.alternate.childLanes = (f.alternate.childLanes || 0) | ALL_LANES;
++        }
++        if (f.stateNode === this) break;
++      }
++      for (const tf of [targetFiber, targetFiber?.child]) {
++        if (tf && tf.memoizedProps && typeof tf.memoizedProps === 'object') {
++          tf.memoizedProps = { ...tf.memoizedProps, _deckyRev: {} };
++        }
++        if (tf?.alternate?.memoizedProps && typeof tf.alternate.memoizedProps === 'object') {
++          tf.alternate.memoizedProps = { ...tf.alternate.memoizedProps, _deckyRev: {} };
++        }
++      }
++      this.forceUpdate();
+     };
+   }
+ 
+--- a/frontend/src/router-hook.tsx
++++ b/frontend/src/router-hook.tsx
+@@ -122,7 +122,7 @@
+       const errorBoundaryNode = findInTree(routerNode, (e) => e?.stateNode?._deckyForceRerender, {
+         walkable: ['return'],
+       });
+-      errorBoundaryNode?.stateNode?._deckyForceRerender?.();
++      errorBoundaryNode?.stateNode?._deckyForceRerender?.(routerNode);
+     }
+   }
+ 
+@@ -151,7 +151,7 @@
+       const errorBoundaryNode = findInTree(routerNode, (e) => e?.stateNode?._deckyForceRerender, {
+         walkable: ['return'],
+       });
+-      errorBoundaryNode?.stateNode?._deckyForceRerender?.();
++      errorBoundaryNode?.stateNode?._deckyForceRerender?.(routerNode);
+       // this.debug("desktop router node", routerNode);
+       // // Patch the component globally
+       // this.desktopRouterPatch = afterPatch(routerNode.type.prototype, 'render', this.handleDesktopRouterRender.bind(this));

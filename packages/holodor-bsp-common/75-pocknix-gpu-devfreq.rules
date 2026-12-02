@@ -1,0 +1,4 @@
+# Re-apply persisted CPU/GPU power caps & POCKNIX_GPU_MIN_FREQ once the Adreno
+# GPU devfreq node registers (on SM8550, adreno_load_gpu() is deferred until
+# 12000 ms uptime for ACD rail settle, after pocknix-power-mode.service ran).
+ACTION=="add", SUBSYSTEM=="devfreq", KERNEL=="*.gpu", RUN+="/usr/local/bin/pocknix-power-mode"

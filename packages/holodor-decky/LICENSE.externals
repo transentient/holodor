@@ -1,0 +1,40 @@
+Third-Party Python Libraries Vendored in NonSteamLaunchers (py_modules/externals/)
+==================================================================================
+
+1. chardet (LGPL-2.1-or-later)
+   Copyright (C) 2006-2024 Mark Pilgrim, Dan Blanchard, and contributors.
+   Licensed under the GNU Lesser General Public License v2.1 or later
+   (/usr/share/licenses/spdx/LGPL-2.1-or-later.txt). Complete pure-Python
+   source code is distributed directly inside
+   /usr/share/decky-plugins/NonSteamLaunchers/py_modules/externals/chardet/.
+
+2. requests (Apache-2.0)
+   Copyright 2019 Kenneth Reitz and contributors.
+   Licensed under the Apache License, Version 2.0
+   (https://www.apache.org/licenses/LICENSE-2.0).
+
+3. urllib3 (MIT)
+   Copyright (c) 2008-2020 Andrey Petrov and contributors.
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, subject to the above copyright notice and this
+   permission notice being included in all copies or substantial portions.
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+4. charset_normalizer (MIT)
+   Copyright (c) 2019 TAHRI Ahmed R.
+   Licensed under the MIT License (same terms as above).
+
+5. python-steamgriddb / steamgrid (MIT)
+   Copyright (c) ZekeSnider and contributors.
+   Licensed under the MIT License (same terms as above).
+
+6. vdf (MIT)
+   Copyright (c) 2015 Rossen Georgiev <rossen@rgp.io>
+   See LICENSE.vdf in this directory.
+
+7. xml (PSF-2.0)
+   Copyright (c) 2001-2024 Python Software Foundation; All Rights Reserved.
+   Licensed under the Python Software Foundation License Version 2.

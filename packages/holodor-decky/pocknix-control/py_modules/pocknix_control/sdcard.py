@@ -27,13 +27,14 @@ def _init_ns_mountpoint(part):
 
 
 def _is_boot_disk():
-    proc = run_cmd(["findmnt", "-N", "1", "-no", "SOURCE", "/", "/flash"], timeout=5)
-    if proc is None or proc.returncode != 0:
-        return False
-    for line in (proc.stdout or "").splitlines():
-        src = line.strip()
-        if src == SD_DISK or src.startswith(SD_DISK + "p"):
-            return True
+    for mnt in ("/", "/flash"):
+        proc = run_cmd(["findmnt", "-N", "1", "-no", "SOURCE", mnt], timeout=5)
+        if proc is None or proc.returncode != 0:
+            continue
+        for line in (proc.stdout or "").splitlines():
+            src = line.strip()
+            if src == SD_DISK or src.startswith(SD_DISK + "p"):
+                return True
     return False
 
 

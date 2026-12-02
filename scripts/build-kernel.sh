@@ -431,9 +431,19 @@ assemble_bootimg() {
           zstd -dq -f "${ROOTFS_DIR}/usr/lib/firmware/${f}.zst" -o "${fwroot}/lib/firmware/${f}"
         elif [ -e "${ROOTFS_DIR}/usr/lib/firmware/${f}.xz" ]; then
           xz -dc "${ROOTFS_DIR}/usr/lib/firmware/${f}.xz" > "${fwroot}/lib/firmware/${f}"
-        elif ! curl -fsSL --retry 3 --max-time 120 -o "${fwroot}/lib/firmware/${f}" \
-               "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/${f}" \
-             || head -c 64 "${fwroot}/lib/firmware/${f}" | grep -qiE '<!doctype|<html'; then
+        elif [ -e "/usr/lib/firmware/${f}" ]; then
+          cp "/usr/lib/firmware/${f}" "${fwroot}/lib/firmware/${f}"
+        elif [ -e "/usr/lib/firmware/${f}.zst" ]; then
+          zstd -dq -f "/usr/lib/firmware/${f}.zst" -o "${fwroot}/lib/firmware/${f}"
+        elif [ -e "/usr/lib/firmware/${f}.xz" ]; then
+          xz -dc "/usr/lib/firmware/${f}.xz" > "${fwroot}/lib/firmware/${f}"
+        elif { curl -fsSL --retry 3 --max-time 120 -o "${fwroot}/lib/firmware/${f}" \
+                 "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/${f}" \
+               || curl -fsSL --retry 3 --max-time 120 -o "${fwroot}/lib/firmware/${f}" \
+                 "https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git/plain/${f}"; } \
+             && ! head -c 64 "${fwroot}/lib/firmware/${f}" | grep -qiE '<!doctype|<html'; then
+          :
+        else
           rm -f "${fwroot}/lib/firmware/${f}"
           die "bootimg firmware ${f}: not in rootfs and unfetchable (or HTML challenge) — without it the GPU cannot init (see bootimg-firmware.list)"
         fi
@@ -484,6 +494,13 @@ main() {
       cp -f "${IMAGE_DIR}/KERNEL" "${IMAGE_DIR}/KERNEL.bak"
       log "previous boot image kept as ${IMAGE_DIR}/KERNEL.bak"
     fi
+  elif [ "${KERNEL_INCREMENTAL:-0}" = "1" ]; then
+    [ -d "${KSRC}" ] && [ -f "${KSRC}/.config" ] \
+      || die "KERNEL_INCREMENTAL=1 requires an existing configured tree in ${KSRC}"
+    log "KERNEL_INCREMENTAL=1: resuming build in existing ${KSRC}"
+    install_dts
+    build_kernel
+    stage
   else
   fetch_source
   apply_patches

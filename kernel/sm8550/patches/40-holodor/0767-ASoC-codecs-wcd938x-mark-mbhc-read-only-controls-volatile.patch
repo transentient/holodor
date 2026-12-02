@@ -1,0 +1,45 @@
+From: Holodor <holodor@bonesaw.com>
+Subject: [PATCH] ASoC: codecs: wcd938x: mark read-only MBHC controls volatile
+
+--- a/sound/soc/codecs/wcd938x.c
++++ b/sound/soc/codecs/wcd938x.c
+@@ -2533,15 +2533,33 @@
+ }
+ 
+ static const struct snd_kcontrol_new hph_type_detect_controls[] = {
+-	SOC_SINGLE_EXT("HPH Type", 0, 0, WCD_MBHC_HPH_STEREO, 0,
+-		       wcd938x_get_hph_type, NULL),
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "HPH Type",
++		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = snd_soc_info_volsw,
++		.get = wcd938x_get_hph_type,
++		.private_value = SOC_SINGLE_VALUE(0, 0, 0, WCD_MBHC_HPH_STEREO, 0, 0),
++	},
+ };
+ 
+ static const struct snd_kcontrol_new impedance_detect_controls[] = {
+-	SOC_SINGLE_EXT("HPHL Impedance", 0, 0, INT_MAX, 0,
+-		       wcd938x_hph_impedance_get, NULL),
+-	SOC_SINGLE_EXT("HPHR Impedance", 0, 1, INT_MAX, 0,
+-		       wcd938x_hph_impedance_get, NULL),
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "HPHL Impedance",
++		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = snd_soc_info_volsw,
++		.get = wcd938x_hph_impedance_get,
++		.private_value = SOC_SINGLE_VALUE(0, 0, 0, INT_MAX, 0, 0),
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "HPHR Impedance",
++		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = snd_soc_info_volsw,
++		.get = wcd938x_hph_impedance_get,
++		.private_value = SOC_SINGLE_VALUE(0, 1, 0, INT_MAX, 0, 0),
++	},
+ };
+ 
+ static int wcd938x_mbhc_init(struct snd_soc_component *component)

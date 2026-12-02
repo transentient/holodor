@@ -11,7 +11,7 @@ Full instructions: INSTALL.md in the Holodor release. Short version:
    even when it did nothing.
 3. Run script as Root > flash_abl.sh
 4. Power off. Hold Volume Down and power on: the Holodor boot menu appears
-   (navigate with D-Pad, Left Stick, or Volume +/-; confirm with A or Power).
+   (navigate with D-Pad or Volume +/-; confirm with Power).
 
 disable_android_updates.sh turns off AYN's system update app (recommended for
 dual boot). enable_android_updates.sh turns it back on.

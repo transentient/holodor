@@ -1,6 +1,6 @@
 [Unit]
 Description=pocknix thumbstick RGB LED animator (static/rainbow/breathe)
-After=multi-user.target
+After=basic.target
 
 [Service]
 ExecStart=/usr/local/bin/pocknix-stick-ledsd
