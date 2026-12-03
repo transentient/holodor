@@ -6,7 +6,7 @@
   - Fixed vendor operating point (`stream0.vol_ctrl0 MultiMedia1 Playback Volume = 8192` unity 0 dB, `RX_RX0/1 Digital Volume = 84`, `HPHL/R Volume = 20`) paired with WirePlumber `api.alsa.soft-mixer = true` (`52-pocknix-default-volume.conf`).
   - Configured `WCD938x` headphone output for Class-AB (`RX_HPH_PWR_Mode` `ULP`, `HPHL`/`HPHR` companders disabled) to prevent Class-H ULP low-voltage clipping on the 3.5mm jack.
   - Added DisplayPort (`HDMI`) section device for USB-C dock audio output.
-  - Added Retroid Pocket 6 speaker DSP profile (`speaker-dsp-rp6.conf` -> `/usr/share/pocknix/speaker-dsp/rp6.conf`, adapted from Ryan Retro's RP6 GraphicEQ curve via `shuuri-labs/pocknix-os` with low-shelf warmth and 9 kHz treble shelf refinements).
+  - Added Retroid Pocket 6 speaker DSP profile (`speaker-dsp-rp6.conf` -> `/usr/share/pocknix/speaker-dsp/rp6.conf`, calibrated directly on RP6 hardware via 22-band RØDE VideoMic NTG acoustic measurements).
 
 ## 2. AudioReach Topology (`SM8550-RetroidPocket-I2S-tplg.bin`)
 - **Upstream origin**: Built from Linaro's [Audioreach/audioreach-topology](https://github.com/Audioreach/audioreach-topology) (`BSD-3-Clause`) as packaged in [ROCKNIX/distribution](https://github.com/ROCKNIX/distribution) (`SM8550-AYN-Odin2-tplg.bin` / `SM8550-RetroidPocket-I2S-tplg.bin`).

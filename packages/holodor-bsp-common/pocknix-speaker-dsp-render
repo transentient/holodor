@@ -24,7 +24,7 @@ done
 printf '%s\n%s\n' "${POCKNIX_SPEAKER_PROFILE:-}" "${POCKNIX_SPEAKER_SINK:-}"
 '''
 
-DEFAULTS = {"HIGHPASS": 0.0, "WIDTH": 1.0, "POST_GAIN": 0.0, "LIMIT": -0.1, "RELEASE": 0.5}
+DEFAULTS = {"HIGHPASS": 0.0, "HIGHPASS_ORDER": 2.0, "WIDTH": 1.0, "POST_GAIN": 0.0, "LIMIT": -0.1, "RELEASE": 0.5}
 FILTER = re.compile(r"Filter\s+\d+:\s+(ON|OFF)\s+(PK|LSC|HSC)\s+Fc\s+([\d.]+)\s+Hz"
                     r"\s+Gain\s+(-?[\d.]+)\s+dB\s+Q\s+([\d.]+)$")
 BQ = {"PK": "bq_peaking", "LSC": "bq_lowshelf", "HSC": "bq_highshelf"}
@@ -117,7 +117,9 @@ def render(path, sink, card_id=None):
     keys, bands = load_profile(path)
     filters = []
     if keys["HIGHPASS"] > 0:
-        filters.append(f'{{ type = bq_highpass freq = {keys["HIGHPASS"]:g} q = 0.707 }}')
+        stages_hp = 2 if int(round(keys["HIGHPASS_ORDER"])) >= 4 else 1
+        for _ in range(stages_hp):
+            filters.append(f'{{ type = bq_highpass freq = {keys["HIGHPASS"]:g} q = 0.707 }}')
     filters += [f"{{ type = {t} freq = {fc:g} gain = {g:g} q = {q:g} }}" for t, fc, g, q in bands]
 
     filters = filters or ["{ type = bq_peaking freq = 1000 gain = 0 q = 1 }"]
