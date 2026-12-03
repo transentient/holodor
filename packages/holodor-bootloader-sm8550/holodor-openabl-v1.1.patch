@@ -790,7 +790,7 @@ index a4e9af5..be30659 100644
  }
  
 diff --git a/Efi/Display.c b/Efi/Display.c
-index b0de1bb..dea02b9 100644
+index b0de1bb..3355a7f 100644
 --- a/Efi/Display.c
 +++ b/Efi/Display.c
 @@ -9,7 +9,49 @@
@@ -843,7 +843,7 @@ index b0de1bb..dea02b9 100644
  
  // GET_PROTOCOL leaves the console driver bound to the GOP. We only call Blt
  // and read the mode.
-@@ -112,6 +154,209 @@ DisplayOpenPanel (OUT DISPLAY *Out)
+@@ -112,6 +154,235 @@ DisplayOpenPanel (OUT DISPLAY *Out)
    return EFI_SUCCESS;
  }
  
@@ -852,18 +852,22 @@ index b0de1bb..dea02b9 100644
 +STATIC BOOLEAN mSm8250TearInit = FALSE;
 +STATIC BOOLEAN mSm8250Frozen   = FALSE;
 +
-+STATIC UINT32 *mSm8550ShadowFb     = NULL;
-+STATIC BOOLEAN mSm8550ProbeDone    = FALSE;
-+STATIC BOOLEAN mSm8550PipeOk       = FALSE;
-+STATIC BOOLEAN mSm8550CanDoubleBuf = FALSE;
-+STATIC BOOLEAN mSm8550Frozen       = FALSE;
-+STATIC UINT64  mSm8550Base0        = 0;
-+STATIC UINT64  mSm8550BankStep     = 0;
-+STATIC UINTN   mSm8550FbSize       = 0;
-+STATIC UINT64  mSm8550CtlBase      = 0;
-+STATIC UINT64  mSm8550SsppBase     = 0;
-+STATIC UINT32  mSm8550FlushBit     = 0;
-+STATIC UINT64  mSm8550DirtyMask[2] = {0};
++STATIC UINT32 *mSm8550ShadowFb      = NULL;
++STATIC BOOLEAN mSm8550ProbeDone     = FALSE;
++STATIC BOOLEAN mSm8550PipeOk        = FALSE;
++STATIC BOOLEAN mSm8550CanDoubleBuf  = FALSE;
++STATIC BOOLEAN mSm8550Frozen        = FALSE;
++STATIC BOOLEAN mSm8550OrigDsiCmd    = FALSE;
++STATIC UINT32  mSm8550OrigVsyncCfg  = 0;
++STATIC UINT32  mSm8550OrigTearEn    = 0;
++STATIC UINT32  mSm8550OrigLineCntEn = 0;
++STATIC UINT64  mSm8550Base0         = 0;
++STATIC UINT64  mSm8550BankStep      = 0;
++STATIC UINTN   mSm8550FbSize        = 0;
++STATIC UINT64  mSm8550CtlBase       = 0;
++STATIC UINT64  mSm8550SsppBase      = 0;
++STATIC UINT32  mSm8550FlushBit      = 0;
++STATIC UINT64  mSm8550DirtyMask[2]  = {0};
 +
 +STATIC inline UINT32
 +DisplayRegRead32 (IN UINT64 Addr)
@@ -899,6 +903,30 @@ index b0de1bb..dea02b9 100644
 +  }
 +  __asm__ volatile ("dsb sy" : : : "memory");
 +}
++
++STATIC VOID
++Sm8550WaitIdle (
++  IN UINT64 CtlBase,
++  IN UINT32 FlushBit
++)
++{
++  UINT32 WaitStartUs = DisplayNowUs ();
++
++  while ((DisplayRegRead32 (CtlBase + 0x018ULL) & FlushBit) != 0U ||
++         (DisplayRegRead32 (CtlBase + 0x01CULL) & 0x1U) != 0U) {
++    if (DisplayNowUs () - WaitStartUs > 25000U) {
++      break;
++    }
++  }
++  if ((DisplayRegRead32 (0x0AE94004ULL) & 0x5U) == 0x5U) {
++    WaitStartUs = DisplayNowUs ();
++    while ((DisplayRegRead32 (0x0AE94008ULL) & 0x17U) != 0U) {
++      if (DisplayNowUs () - WaitStartUs > 25000U) {
++        break;
++      }
++    }
++  }
++}
 +#endif
 +
 +VOID
@@ -912,27 +940,24 @@ index b0de1bb..dea02b9 100644
 +  UINTN  FbSize = 1080U * 1920U * 4U;
 +
 +  if (!mSm8550Frozen && IsSm8550Display () && mSm8550PipeOk) {
-+    WaitStartUs = DisplayNowUs ();
-+    while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
-+           0U) {
-+      if (DisplayNowUs () - WaitStartUs > 25000U) {
-+        break;
-+      }
-+    }
++    Sm8550WaitIdle (mSm8550CtlBase, mSm8550FlushBit);
 +    CurSrc = DisplayRegRead32 (mSm8550SsppBase + 0x014ULL);
-+    if (CurSrc != (UINT32)mSm8550Base0) {
-+      if (mSm8550ShadowFb) {
-+        gBS->CopyMem (
-+          (VOID *)(UINTN)mSm8550Base0, mSm8550ShadowFb, mSm8550FbSize
-+        );
-+      } else {
-+        gBS->CopyMem (
-+          (VOID *)(UINTN)mSm8550Base0, (VOID *)(UINTN)CurSrc, mSm8550FbSize
-+        );
-+      }
++    if (mSm8550ShadowFb) {
++      gBS->CopyMem (
++        (VOID *)(UINTN)mSm8550Base0, mSm8550ShadowFb, mSm8550FbSize
++      );
 +      FlushCacheRange (
 +        (UINTN)mSm8550Base0, (UINTN)mSm8550Base0 + mSm8550FbSize
 +      );
++    } else if (CurSrc != (UINT32)mSm8550Base0) {
++      gBS->CopyMem (
++        (VOID *)(UINTN)mSm8550Base0, (VOID *)(UINTN)CurSrc, mSm8550FbSize
++      );
++      FlushCacheRange (
++        (UINTN)mSm8550Base0, (UINTN)mSm8550Base0 + mSm8550FbSize
++      );
++    }
++    if (CurSrc != (UINT32)mSm8550Base0) {
 +      DisplayRegWrite32 (mSm8550SsppBase + 0x014ULL, (UINT32)mSm8550Base0);
 +      __asm__ volatile ("dsb sy" : : : "memory");
 +      DisplayRegWrite32 (mSm8550CtlBase + 0x018ULL, mSm8550FlushBit);
@@ -942,14 +967,15 @@ index b0de1bb..dea02b9 100644
 +        DisplayRegWrite32 (mSm8550CtlBase + 0x01CULL, 1U);
 +        __asm__ volatile ("dsb sy" : : : "memory");
 +      }
-+      WaitStartUs = DisplayNowUs ();
-+      while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
-+             0U) {
-+        if (DisplayNowUs () - WaitStartUs > 25000U) {
-+          break;
-+        }
-+      }
++      Sm8550WaitIdle (mSm8550CtlBase, mSm8550FlushBit);
 +    }
++    if (mSm8550OrigDsiCmd) {
++      DisplayRegWrite32 (0x0AE36288ULL, mSm8550OrigVsyncCfg);
++      DisplayRegWrite32 (0x0AE36284ULL, mSm8550OrigTearEn);
++      DisplayRegWrite32 (0x0AE360A8ULL, mSm8550OrigLineCntEn);
++      __asm__ volatile ("dsb sy" : : : "memory");
++    }
++    gBS->Stall (2000);
 +    mSm8550Frozen = TRUE;
 +    return;
 +  }
@@ -1053,14 +1079,14 @@ index b0de1bb..dea02b9 100644
  VOID
  DisplayBlit (
    IN DISPLAY      *Display,
-@@ -126,9 +371,364 @@ DisplayBlit (
+@@ -126,9 +397,359 @@ DisplayBlit (
    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info = Display->Gop->Mode->Info;
  
    if ((UINT64)X + W > Info->HorizontalResolution ||
 -      (UINT64)Y + H > Info->VerticalResolution) {
 +      (UINT64)Y + H > Info->VerticalResolution || W == 0 || H == 0) {
-+    return;
-+  }
+     return;
+   }
 +#if defined(__aarch64__)
 +  if (!mSm8250Frozen && IsSm8250Display () &&
 +      Info->HorizontalResolution == 1080 &&
@@ -1212,8 +1238,8 @@ index b0de1bb..dea02b9 100644
 +        break;
 +      }
 +    }
-     return;
-   }
++    return;
++  }
 +
 +  // SM8550 (DPU 9.0, MDP_BASE 0x0AE01000): hardware TE-synced double-buffered
 +  // page-flipping across XBL's splash_region (0xB8000000, 43 MiB on RP6/Odin2)
@@ -1298,10 +1324,17 @@ index b0de1bb..dea02b9 100644
 +            mSm8550PipeOk       = TRUE;
 +
 +            // Connect physical external TE on INTF_1 (0x0AE36000) for
-+            // Command-Mode DSI0 panels (Retroid VTDR6130 / AYN).
-+            if ((DisplayRegRead32 (0x0AE94004ULL) & 0x5U) == 0x5U) {
-+              UINT32 VsyncCfg = DisplayRegRead32 (0x0AE36288ULL);
-+              DisplayRegWrite32 (0x0AE36288ULL, VsyncCfg | 0x00100000U);
++            // Command-Mode DSI0 panels (Retroid VTDR6130 / AYN), saving XBL's
++            // original INTF_1 TearCheck state for DisplayFreezeScanout().
++            mSm8550OrigDsiCmd =
++              ((DisplayRegRead32 (0x0AE94004ULL) & 0x5U) == 0x5U);
++            if (mSm8550OrigDsiCmd) {
++              mSm8550OrigVsyncCfg  = DisplayRegRead32 (0x0AE36288ULL);
++              mSm8550OrigTearEn    = DisplayRegRead32 (0x0AE36284ULL);
++              mSm8550OrigLineCntEn = DisplayRegRead32 (0x0AE360A8ULL);
++              DisplayRegWrite32 (
++                0x0AE36288ULL, mSm8550OrigVsyncCfg | 0x00100000U
++              );
 +              DisplayRegWrite32 (0x0AE36284ULL, 1U);
 +              DisplayRegWrite32 (0x0AE360A8ULL, 1U);
 +              __asm__ volatile ("dsb sy" : : : "memory");
@@ -1312,7 +1345,6 @@ index b0de1bb..dea02b9 100644
 +    }
 +
 +    if (mSm8550PipeOk && mSm8550ShadowFb && FbSize == mSm8550FbSize) {
-+      UINT32 WaitStartUs = DisplayNowUs ();
 +      UINTN  ScanoutIdx;
 +      UINTN  NextIdx;
 +      UINT32 FirstStrip = Y / 32U;
@@ -1325,12 +1357,7 @@ index b0de1bb..dea02b9 100644
 +      UINT64 DstBase;
 +      UINT8 *ShadowBytes = (UINT8 *)mSm8550ShadowFb;
 +
-+      while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
-+             0U) {
-+        if (DisplayNowUs () - WaitStartUs > 18000U) {
-+          break;
-+        }
-+      }
++      Sm8550WaitIdle (mSm8550CtlBase, mSm8550FlushBit);
 +
 +      ScanoutIdx =
 +        (mSm8550CanDoubleBuf &&
@@ -1404,13 +1431,7 @@ index b0de1bb..dea02b9 100644
 +      }
 +
 +      if (!mSm8550CanDoubleBuf) {
-+        WaitStartUs = DisplayNowUs ();
-+        while ((DisplayRegRead32 (mSm8550CtlBase + 0x018ULL) & mSm8550FlushBit) !=
-+               0U) {
-+          if (DisplayNowUs () - WaitStartUs > 18000U) {
-+            break;
-+          }
-+        }
++        Sm8550WaitIdle (mSm8550CtlBase, mSm8550FlushBit);
 +      }
 +      return;
 +    }
@@ -3374,7 +3395,7 @@ index fec77a9..44834ef 100644
    MenuLog (
      "splash: the OpenABL wordmark drawn over the firmware's on the panel (%s)",
 diff --git a/Menu/Main.c b/Menu/Main.c
-index 7e6db58..8ac1b41 100644
+index 7e6db58..ca056b5 100644
 --- a/Menu/Main.c
 +++ b/Menu/Main.c
 @@ -25,6 +25,7 @@
@@ -3504,7 +3525,19 @@ index 7e6db58..8ac1b41 100644
      Result = BootImageStart (Host, &Image, Model, gMenuEfiLog, &Refused) ==
                   BOOT_IMAGE_NOT_STARTED_NO_MODEL
                 ? MENU_START_RESULT_NO_MODEL
-@@ -790,7 +854,8 @@ RunBoot (
+@@ -695,7 +759,10 @@ FastbootPath (
+   IN UINT8            CameBack
+ )
+ {
+-  EFI_STATUS Status = MenuHostAction (Host, OPENABL_MENU_ACTION_FASTBOOT_START);
++  EFI_STATUS Status;
++
++  DisplayHandoverArm (MenuHostLogFn);
++  Status = MenuHostAction (Host, OPENABL_MENU_ACTION_FASTBOOT_START);
+ 
+   if (Status != EFI_SUCCESS) {
+     MenuLog ("fastboot didn't start (%s)", MENU_STATUS (Status));
+@@ -790,7 +857,8 @@ RunBoot (
    if (ModelListRequested (State)) {
      return ModelListAfterRestart (Host);
    }
@@ -3514,7 +3547,7 @@ index 7e6db58..8ac1b41 100644
      MenuLog ("fastboot was asked for");
      return FastbootPath (Host, MENU_START_RESULT_NONE);
    }
-@@ -887,7 +952,10 @@ Early (IN CONST MENU_HOST *Host)
+@@ -887,7 +955,10 @@ Early (IN CONST MENU_HOST *Host)
      AblConsoleShow ();
    }
    BufferFree (&Mode);
@@ -3527,7 +3560,7 @@ index 7e6db58..8ac1b41 100644
    MenuLog ("early: %u SdccDxe site(s) patched", Patched);
    if (!Resident ()) {
 diff --git a/Menu/Menu.c b/Menu/Menu.c
-index c721f67..7c09c39 100644
+index c721f67..4c923ce 100644
 --- a/Menu/Menu.c
 +++ b/Menu/Menu.c
 @@ -550,6 +550,8 @@ UsbLive (IN CONST MENU_STATE *M)
@@ -3761,16 +3794,18 @@ index c721f67..7c09c39 100644
    );
    {
      OABL_STRING Text     = {0};
-@@ -1296,7 +1428,7 @@ RunCommand (
+@@ -1296,7 +1428,9 @@ RunCommand (
        // Shut down as when the ABL asks the menu to leave.
        return TRUE;
      }
 -    Status  = Act (M, OPENABL_MENU_ACTION_START);
++    DisplayFreezeScanout ();
 +    Status = Act (M, OPENABL_MENU_ACTION_START);
++    DisplayUnfreezeScanout ();
  #ifdef OABL_STANDARD_BOOT
      // The restart didn't happen: don't leave the pick for a later Start.
      MenuVarPut (MENU_PICK_VAR, NULL, 0);
-@@ -1313,6 +1445,10 @@ RunCommand (
+@@ -1313,6 +1447,10 @@ RunCommand (
      CONST CHAR8 *Failure = Save (M, &Want);
      AppSetSettings (&mApp, &M->Stored);
      AppSetCaps (&mApp, &M->Caps);
@@ -3781,7 +3816,25 @@ index c721f67..7c09c39 100644
  #ifdef OABL_STANDARD_BOOT
      // Only these change what Start would try.
      if (M->Stored.BootMode != Was.BootMode ||
-@@ -1404,7 +1540,7 @@ RunCommand (
+@@ -1363,13 +1501,17 @@ RunCommand (
+     default:
+       Action = OPENABL_MENU_ACTION_START;
+     }
++    DisplayFreezeScanout ();
+     if (Act (M, Action) != EFI_SUCCESS) {
++      DisplayUnfreezeScanout ();
+       AppOnFailed (&mApp, gStrings->AblActionFailed);
+     }
+     break;
+   }
+   case COMMAND_POWER_OFF:
++    DisplayFreezeScanout ();
+     if (Act (M, OPENABL_MENU_ACTION_POWER_OFF) != EFI_SUCCESS) {
++      DisplayUnfreezeScanout ();
+       AppOnFailed (&mApp, gStrings->PowerOffFailed);
+     }
+     break;
+@@ -1404,7 +1546,7 @@ RunCommand (
      // Android is next picked. The boot source stays: an SD card may still
      // hold Linux.
      Want.BootMode = BOOT_MODE_ANDROID;
@@ -3790,7 +3843,7 @@ index c721f67..7c09c39 100644
      AppSetSettings (&mApp, &M->Stored);
      AppSetCaps (&mApp, &M->Caps);
      AppSetCfwParts (&mApp, NULL, 0);
-@@ -1496,7 +1632,6 @@ NowMs (VOID)
+@@ -1496,7 +1638,6 @@ NowMs (VOID)
    return (UINT32)ClockNowMs ();
  }
  
@@ -3798,7 +3851,7 @@ index c721f67..7c09c39 100644
  typedef struct _PENDING_COMMANDS {
    COMMAND Items[8];
    UINTN   Count;
-@@ -1528,6 +1663,10 @@ NextPending (IN OUT PENDING_COMMANDS *Pending)
+@@ -1528,6 +1669,10 @@ NextPending (IN OUT PENDING_COMMANDS *Pending)
    return Command;
  }
  
@@ -3809,7 +3862,7 @@ index c721f67..7c09c39 100644
  MENU_END
  MenuRun (
    IN CONST MENU_HOST *Host,
-@@ -1538,8 +1677,9 @@ MenuRun (
+@@ -1538,8 +1683,9 @@ MenuRun (
    STATIC MENU_STATE M;
    STATIC CHAR8      Version[64];
    DEVICE_INFO       Info;
@@ -3821,7 +3874,7 @@ index c721f67..7c09c39 100644
    PANEL             Panel;
    SCHEME            Scheme;
    QCOM_CHIP         Chip;
-@@ -1549,6 +1689,7 @@ MenuRun (
+@@ -1549,6 +1695,7 @@ MenuRun (
    UINTN             PanelW;
    UINTN             PanelH;
  
@@ -3829,7 +3882,7 @@ index c721f67..7c09c39 100644
    Status = MenuNew (&M, Host, StartModels, CameBack, &Info);
    if (EFI_ERROR (Status)) {
      MenuLog ("reading the ABL's state failed: %s", MENU_STATUS (Status));
-@@ -1622,7 +1763,7 @@ MenuRun (
+@@ -1622,7 +1769,7 @@ MenuRun (
        AppOnBootResult (&mApp, Ok, Error, Detail);
      }
    }
@@ -3838,7 +3891,7 @@ index c721f67..7c09c39 100644
      Pend (&Pending, AppOpenModels (&mApp));
    }
    Rotation = AppDesiredRotation (&mApp);
-@@ -1633,21 +1774,31 @@ MenuRun (
+@@ -1633,21 +1780,31 @@ MenuRun (
    gST->ConOut->ClearScreen (gST->ConOut);
    gST->ConOut->EnableCursor (gST->ConOut, FALSE);
    // Ignore a key still held from opening the menu.
@@ -3874,7 +3927,7 @@ index c721f67..7c09c39 100644
      }
      VecFree (&Events);
      {
-@@ -1665,8 +1816,10 @@ MenuRun (
+@@ -1665,8 +1822,10 @@ MenuRun (
      }
      if (mApp.Dirty) {
        ViewSync (&mApp);
@@ -3886,7 +3939,7 @@ index c721f67..7c09c39 100644
      if (M.RestartAt && ClockNowMs () >= M.RestartAt) {
        MenuLog ("restarting into recovery");
        MenuFlush ();
-@@ -1674,28 +1827,40 @@ MenuRun (
+@@ -1674,28 +1833,44 @@ MenuRun (
        // The ABL reads misc's boot-recovery on any restart.
        gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
      }
@@ -3906,6 +3959,8 @@ index c721f67..7c09c39 100644
        if (RunCommand (&M, NextPending (&Pending))) {
 +        InputKeysClose (&mKeys);
          ViewDone ();
++        DisplayFreezeScanout ();
++        DisplayUnfreezeScanout ();
          return (MENU_END){MENU_END_START_HERE, EFI_ABORTED};
        }
        continue;
@@ -3925,6 +3980,8 @@ index c721f67..7c09c39 100644
          MenuLog ("the ABL asked to leave (%s)", MENU_STATUS (Status));
 +        InputKeysClose (&mKeys);
          ViewDone ();
++        DisplayFreezeScanout ();
++        DisplayUnfreezeScanout ();
          return (MENU_END){MENU_END_LEFT, Status};
        }
 -      if (ClockNowMs () >= Until) {

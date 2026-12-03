@@ -1,0 +1,132 @@
+From: Holodor <dev@holodor.org>
+Subject: [PATCH] drm/msm/dpu: clear stale CTL_MERGE_3D_ACTIVE and CTL_LAYER_EXT4 on handover
+
+When XBL leaves MDSS_CORE_GDSC powered across ExitBootServices(), CTL_0
+retains any bootloader-programmed CTL_MERGE_3D_ACTIVE and CTL_LAYER_EXT4
+bits. On 2:2:1 DSC panels (such as Retroid Pocket 6 VTDR6130) where
+Linux uses DSC merge rather than MERGE_3D (mode_3d == BLEND_3D_NONE),
+dpu_hw_ctl_intf_cfg_v1() previously read CTL_MERGE_3D_ACTIVE and only
+OR'd active bits without clearing inactive ones, while patch 0820 wrote
+MERGE_3D_0_MODE = 0 without flushing MERGE_3D_0 when mode_3d == 0. That
+left CTL_0 routing pixels into a disabled MERGE_3D_0 block (black screen
+with normal 120 Hz TE / pp_done IRQs) until s2idle collapsed MDSS_CORE_GDSC.
+
+Explicitly clear the encoder pingpong's MERGE_3D bit in CTL_MERGE_3D_ACTIVE
+when mode_3d is BLEND_3D_NONE, always include MERGE_3D in the enable flush
+when present so mode/active clears latch on first kickoff, and clear
+CTL_LAYER_EXT4 alongside EXT..EXT3 on DPU 9.0+.
+
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
+@@ -52,6 +52,7 @@ struct dpu_hw_intf_cfg {
+ 	enum dpu_wb wb;
+ 	enum dpu_3d_blend_mode mode_3d;
+ 	enum dpu_merge_3d merge_3d;
++	enum dpu_merge_3d merge_3d_dis;
+ 	enum dpu_ctl_mode_sel intf_mode_sel;
+ 	enum dpu_cdm cdm;
+ 	int stream_sel;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
+@@ -474,6 +474,8 @@ static void dpu_hw_ctl_clear_all_blendstages(struct dpu_hw_ctl *ctx)
+ 		DPU_REG_WRITE(c, CTL_LAYER_EXT(mixer_id), 0);
+ 		DPU_REG_WRITE(c, CTL_LAYER_EXT2(mixer_id), 0);
+ 		DPU_REG_WRITE(c, CTL_LAYER_EXT3(mixer_id), 0);
++		if (ctx->mdss_ver->core_major_ver >= 9)
++			DPU_REG_WRITE(c, CTL_LAYER_EXT4(mixer_id), 0);
+ 	}
+ 
+ 	DPU_REG_WRITE(c, CTL_FETCH_PIPE_ACTIVE, 0);
+@@ -609,6 +611,8 @@ static void dpu_hw_ctl_intf_cfg_v1(struct dpu_hw_ctl *ctx,
+ 
+ 	if (cfg->merge_3d)
+ 		merge_3d_active |= BIT(cfg->merge_3d - MERGE_3D_0);
++	else if (cfg->merge_3d_dis)
++		merge_3d_active &= ~BIT(cfg->merge_3d_dis - MERGE_3D_0);
+ 
+ 	DPU_REG_WRITE(c, CTL_TOP, mode_sel);
+ 	DPU_REG_WRITE(c, CTL_INTF_ACTIVE, intf_active);
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -67,8 +67,12 @@ static void _dpu_encoder_phys_cmd_update_intf_cfg(
+ 	intf_cfg.stream_sel = cmd_enc->stream_sel;
+ 	intf_cfg.mode_3d = dpu_encoder_helper_get_3d_blend_mode(phys_enc);
+ 	intf_cfg.dsc = dpu_encoder_helper_get_dsc(phys_enc);
+-	if (intf_cfg.mode_3d && phys_enc->hw_pp->merge_3d)
+-		intf_cfg.merge_3d = phys_enc->hw_pp->merge_3d->idx;
++	if (phys_enc->hw_pp->merge_3d) {
++		if (intf_cfg.mode_3d)
++			intf_cfg.merge_3d = phys_enc->hw_pp->merge_3d->idx;
++		else
++			intf_cfg.merge_3d_dis = phys_enc->hw_pp->merge_3d->idx;
++	}
+ 	ctl->ops.setup_intf_cfg(ctl, &intf_cfg);
+ 
+ 	/* setup which pp blk will connect to this intf */
+@@ -464,15 +468,12 @@ static void dpu_encoder_phys_cmd_enable_helper(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+ 	struct dpu_hw_ctl *ctl;
+-	u32 mode_3d;
+ 
+ 	if (!phys_enc->hw_pp) {
+ 		DPU_ERROR("invalid arg(s), encoder %d\n", phys_enc != NULL);
+ 		return;
+ 	}
+ 
+-	mode_3d = dpu_encoder_helper_get_3d_blend_mode(phys_enc);
+-
+ 	dpu_encoder_helper_split_config(phys_enc, phys_enc->hw_intf->idx);
+ 
+ 	_dpu_encoder_phys_cmd_pingpong_config(phys_enc);
+@@ -480,8 +481,7 @@ static void dpu_encoder_phys_cmd_enable_helper(
+ 
+ 	ctl = phys_enc->hw_ctl;
+ 	ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+-	if (mode_3d && ctl->ops.update_pending_flush_merge_3d &&
+-	    phys_enc->hw_pp->merge_3d)
++	if (ctl->ops.update_pending_flush_merge_3d && phys_enc->hw_pp->merge_3d)
+ 		ctl->ops.update_pending_flush_merge_3d(ctl, phys_enc->hw_pp->merge_3d->idx);
+ }
+ 
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+@@ -310,8 +310,12 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
+ 	intf_cfg.stream_sel = 0; /* Don't care value for video mode */
+ 	intf_cfg.mode_3d = dpu_encoder_helper_get_3d_blend_mode(phys_enc);
+ 	intf_cfg.dsc = dpu_encoder_helper_get_dsc(phys_enc);
+-	if (intf_cfg.mode_3d && phys_enc->hw_pp->merge_3d)
+-		intf_cfg.merge_3d = phys_enc->hw_pp->merge_3d->idx;
++	if (phys_enc->hw_pp->merge_3d) {
++		if (intf_cfg.mode_3d)
++			intf_cfg.merge_3d = phys_enc->hw_pp->merge_3d->idx;
++		else
++			intf_cfg.merge_3d_dis = phys_enc->hw_pp->merge_3d->idx;
++	}
+ 
+ 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+ 	phys_enc->hw_intf->ops.setup_timing_gen(phys_enc->hw_intf,
+@@ -451,12 +455,10 @@ static void dpu_encoder_phys_vid_enable(struct dpu_encoder_phys *phys_enc)
+ 	struct dpu_hw_ctl *ctl;
+ 	const struct msm_format *fmt;
+ 	u32 fmt_fourcc;
+-	u32 mode_3d;
+ 
+ 	ctl = phys_enc->hw_ctl;
+ 	fmt_fourcc = dpu_encoder_get_drm_fmt(phys_enc);
+ 	fmt = mdp_get_format(&phys_enc->dpu_kms->base, fmt_fourcc, 0);
+-	mode_3d = dpu_encoder_helper_get_3d_blend_mode(phys_enc);
+ 
+ 	DPU_DEBUG_VIDENC(phys_enc, "\n");
+ 
+@@ -476,8 +478,7 @@ static void dpu_encoder_phys_vid_enable(struct dpu_encoder_phys *phys_enc)
+ 		goto skip_flush;
+ 
+ 	ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+-	if (mode_3d && ctl->ops.update_pending_flush_merge_3d &&
+-	    phys_enc->hw_pp->merge_3d)
++	if (ctl->ops.update_pending_flush_merge_3d && phys_enc->hw_pp->merge_3d)
+ 		ctl->ops.update_pending_flush_merge_3d(ctl, phys_enc->hw_pp->merge_3d->idx);
+ 
+ 	if (ctl->ops.update_pending_flush_cdm && phys_enc->hw_cdm)

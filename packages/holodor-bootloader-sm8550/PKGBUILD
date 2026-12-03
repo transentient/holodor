@@ -10,7 +10,7 @@
 # FAT partition (/flash/holodor_abl/). See README.provenance for full details.
 pkgname=holodor-bootloader-sm8550
 pkgver=1.1.9
-pkgrel=21  # 21 (2026-12-03): add SM8550 DPU 9.0 (MDP_BASE 0x0AE01000) hardware TE-synced double-buffered page-flipping across splash_region (0xB8000000) in Efi/Display.c (eliminating screen tearing and Gop->Blt stalls), switch SM8550/SM8750 RSInput MCU report interval from 40ms/7-filter to 10ms/2-filter (100 Hz) with 2ms timer FIFO drain in Efi/Input.c, remove 2-3ms idle spin jitter in MenuRun, and sync /flash/holodor_abl on OTA upgrade. 20 (2026-12-02): drain QUPv3 GENI UART RX FIFO via TPL_CALLBACK UEFI timer in Efi/Input.c, add release debounce + MCU-paced auto-repeat, and bundle third-party licenses. 19 (2026-12-02): keep all Android root-runner script lines <= 238B, check resolved M.CameBack in MenuRun, and fix Vol- + Power menu docs. 18 (2026-12-02): guard DisplayFreezeScanout/DisplayBlit SM8250 MMIO reads on IsSm8250Display(), auto-open Device Model picker on virgin boot #1, add SM8550/QCS8550/QCM8550 (600) DefaultGamepadForChip() fallback.
+pkgrel=22  # 22 (2026-12-03): arm XBL DisplayPowerProtocol (DisplayHandoverArm) at entry to FastbootPath before MenuRun modifies DPU 9.0 registers, wait for CTL_START + DSI_STATUS0 idle (Sm8550WaitIdle), and sync shadow framebuffer + restore INTF_1 TearCheck registers in DisplayFreezeScanout() so XBL cleanly parks MDSS across ExitBootServices() when booting Linux from the OpenABL menu. 21 (2026-12-03): add SM8550 DPU 9.0 (MDP_BASE 0x0AE01000) hardware TE-synced double-buffered page-flipping across splash_region (0xB8000000) in Efi/Display.c (eliminating screen tearing and Gop->Blt stalls), switch SM8550/SM8750 RSInput MCU report interval from 40ms/7-filter to 10ms/2-filter (100 Hz) with 2ms timer FIFO drain in Efi/Input.c, remove 2-3ms idle spin jitter in MenuRun, and sync /flash/holodor_abl on OTA upgrade. 20 (2026-12-02): drain QUPv3 GENI UART RX FIFO via TPL_CALLBACK UEFI timer in Efi/Input.c, add release debounce + MCU-paced auto-repeat, and bundle third-party licenses. 19 (2026-12-02): keep all Android root-runner script lines <= 238B, check resolved M.CameBack in MenuRun, and fix Vol- + Power menu docs. 18 (2026-12-02): guard DisplayFreezeScanout/DisplayBlit SM8250 MMIO reads on IsSm8250Display(), auto-open Device Model picker on virgin boot #1, add SM8550/QCS8550/QCM8550 (600) DefaultGamepadForChip() fallback.
 pkgdesc="SM8550 (Retroid Pocket Nova / RP6, AYN Odin 2) Holodor ABL (based on OpenABL v1.1) payload + Android-side backup/flash/restore scripts and BootHolodor.apk"
 arch=('any')
 url="https://github.com/transentient/OpenABL"
@@ -31,7 +31,7 @@ source=('abl_signed-SM8550.elf'
         'README.provenance'
         'LICENSE.GPL3'
         'holodor-openabl-v1.1.patch')
-sha256sums=('e1184aa76ba478a82c08da2764ec136af4b7f31f0b176d50870c66561508a37b'
+sha256sums=('bf0772288b57928e3af273f1ee0ba48d6b3fbd2b6388bcd6db6d422d518ece80'
             'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
