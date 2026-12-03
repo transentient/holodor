@@ -1,6 +1,6 @@
 # Installing Holodor on the AYN Odin 3
 
-> **This guide is for the AYN Odin 3 only.** The steps, the image and the bootloader files are specific to this device. Retroid Pocket 5 owners: use the [Retroid Pocket 5 guide](INSTALL-rp5.md) instead.
+> **This guide is for the AYN Odin 3 only.** The steps, the image and the bootloader files are specific to this device. Retroid Pocket 6 owners: use the [Retroid Pocket 6 guide](INSTALL-rp6.md). Retroid Pocket 5 owners: use the [Retroid Pocket 5 guide](INSTALL-rp5.md).
 
 You have two options for running Holodor:
 * **From the SD card:** Perfect for trying it out. Your Android setup remains completely untouched.
@@ -17,7 +17,7 @@ A quick heads-up about your first boot: Holodor will download Steam and let it u
 * An **AYN Odin 3**.
 * A **microSD card** (32 GB or larger). The bootloader can be surprisingly picky about SD cards. For instance, I found that a couple of newer Silicon Power A2 cards wouldn't work at all. Part II, step 8 will help you confirm if your card is compatible.
 * A PC with an SD card reader.
-* The Holodor image: `holodor-odin3-<build>-seedless.img.zst` (3.4 GB) and its checksum file, from [holodor.bonesaw.com](https://holodor.bonesaw.com). The file name contains `odin3`; a file named `rp5` is for a different device and will not boot on the Odin 3.
+* The Holodor image: `holodor-odin3-<build>-seedless.img.zst` (3.4 GB) and its checksum file, from [holodor.bonesaw.com](https://holodor.bonesaw.com). The file name contains `odin3`; files named `rp6` or `rp5` are for different devices and will not boot on the Odin 3.
 
 ---
 

@@ -1,6 +1,6 @@
 # Installing Holodor on the Retroid Pocket 5
 
-> **This guide is for the Retroid Pocket 5 only.** The steps, the image and the bootloader files are specific to this device. AYN Odin 3 owners: use the [Odin 3 guide](INSTALL-odin3.md) instead.
+> **This guide is for the Retroid Pocket 5 only.** The steps, the image and the bootloader files are specific to this device. AYN Odin 3 owners: use the [Odin 3 guide](INSTALL-odin3.md). Retroid Pocket 6 owners: use the [Retroid Pocket 6 guide](INSTALL-rp6.md).
 
 You have two options for running Holodor:
 * **From the SD card:** Perfect for trying it out. Your Android setup remains completely untouched.
@@ -17,7 +17,7 @@ A quick heads-up about your first boot: Holodor will download Steam and let it u
 * A **Retroid Pocket 5** (either screen revision: the original panel or the Visionox panel).
 * A **microSD card** (32 GB or larger). The bootloader is picky about cards; Part II, step 8 checks yours.
 * A PC with an SD card reader.
-* The Retroid Pocket 5 image: `holodor-rp5-<build>-seedless.img.zst` (3.2 GB) and its checksum file, from [holodor.bonesaw.com](https://holodor.bonesaw.com). The file name contains `rp5`; a file named `odin3` is for a different device and will not boot on the RP5.
+* The Retroid Pocket 5 image: `holodor-rp5-<build>-seedless.img.zst` (3.5 GB) and its checksum file, from [holodor.bonesaw.com](https://holodor.bonesaw.com). The file name contains `rp5`; files named `odin3` or `rp6` are for different devices and will not boot on the RP5.
 
 ---
 

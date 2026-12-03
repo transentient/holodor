@@ -68,7 +68,7 @@ cat > "${OUT}" <<HTMLEOF
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Holodor downloads</title>
-<meta name="description" content="Download Holodor, a SteamOS-like Linux for the AYN Odin 3 and the Retroid Pocket 5.">
+<meta name="description" content="Download Holodor, a SteamOS-like Linux for the AYN Odin 3, Retroid Pocket 6, and Retroid Pocket 5.">
 <link rel="icon" type="image/png" href="${BASE}/holodor-icon.png">
 <style>
   :root { --bg:#000000; --fg:#eaeaea; --muted:#a8a8a8; --accent:#7fb0ff; --card:#141414; --line:#2a2a2a; color-scheme: dark; }

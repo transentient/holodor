@@ -2,7 +2,8 @@
 
 **A SteamOS Linux distro for Snapdragon handhelds.**
 
-[![Odin 3 release](https://img.shields.io/github/v/release/transentient/holodor?filter=!release-rp5-*&label=Odin%203)](https://github.com/transentient/holodor/releases)
+[![Odin 3 release](https://img.shields.io/github/v/release/transentient/holodor?filter=!release-rp*&label=Odin%203)](https://github.com/transentient/holodor/releases)
+[![RP6 release](https://img.shields.io/github/v/release/transentient/holodor?filter=release-rp6-*&label=Retroid%20Pocket%206)](https://github.com/transentient/holodor/releases?q=rp6)
 [![RP5 release](https://img.shields.io/github/v/release/transentient/holodor?filter=release-rp5-*&label=Retroid%20Pocket%205)](https://github.com/transentient/holodor/releases?q=rp5)
 
 ## Download
@@ -12,7 +13,8 @@ Pick your device at **[holodor.bonesaw.com](https://holodor.bonesaw.com)**. Each
 | Device | Install guide | What runs well |
 |---|---|---|
 | AYN Odin 3 | [INSTALL-odin3.md](INSTALL-odin3.md) | [games tested](docs/games-odin3.md) |
-| Retroid Pocket Nova | [INSTALL-odin3.md](INSTALL-odin3.md) | [games tested](docs/games-rpnova.md) |
+| Retroid Pocket 6 | [INSTALL-rp6.md](INSTALL-rp6.md) | [games tested](docs/games-rp6.md) |
+| Retroid Pocket Nova | [INSTALL-rp6.md](INSTALL-rp6.md) | [games tested](docs/games-rpnova.md) |
 | Retroid Pocket 5 | [INSTALL-rp5.md](INSTALL-rp5.md) | [games tested](docs/games-rp5.md) |
 
 Holodor takes Valve's Holo Core (the official ARM64 SteamOS userland) and mashes it up with the ROCKNIX mainline kernel so it actually runs on Qualcomm chips. It boots straight into Steam Big Picture, leaving your Android partition intact. The build system is set up to add more Snapdragon devices later.
@@ -53,21 +55,22 @@ I found s.salmon on /r/pixelart. It was a great experience working with them! Th
 | x86/x86-64 Windows games (FEX + Proton + DXVK) | ✅ Supported |
 | Controls (buttons, sticks, paddles, deadzones) | ✅ Configured out of the box |
 | Rumble / haptics | ✅ Functional in-game |
-| Thumbstick RGB (Odin 3) | ✅ Functional |
-| Audio: speakers and headphone jack | ✅ Supported, levels measured |
-| Wi-Fi (with post-sleep self-healing) | ✅ Supported |
+| Thumbstick RGB (Odin 3, RP6, RP5) | ✅ Functional |
+| Audio: speakers and headphone jack | ✅ Supported, microphone-calibrated |
+| Wi-Fi (with first-boot controller picker & post-sleep self-healing) | ✅ Supported |
 | Suspend/resume | ✅ Works reliably, even in-game; standby drain under 0.5%/hr |
-| Screen refresh (RP5): 60 Hz by default, 120 Hz per game | ✅ Follows the frame limit |
-| Power profiles, fan curves, per-game tweaks | ✅ Holodor Control in Quick Access |
+| Screen refresh: 60 Hz by default, 120 Hz per game | ✅ Follows the frame limit |
+| Power profiles, fan curves, Turnip switcher, per-game tweaks | ✅ Holodor Control in Quick Access |
+| 1-tap OS switching (`Boot to Android` in Steam + `BootHolodor.apk`) | ✅ Supported |
 | On-screen keyboard in Desktop Mode | ✅ Icon on the panel |
 | Updates | ✅ Through Steam's Settings, or `pacman -Syu` |
-| Battery charge limit setting | Experimental - might still charge to 100% |
+| Battery charge limit & bypass charging | ✅ Holodor Control in Quick Access |
 | Optional install to internal storage | ✅ Supported (keeps Android, but factory resets it once) |
 
 ## Current Limitations
 
-- Heavy 3D games are slow. Odin 3: AAA titles around **20-30 fps**; indie and 2D games run flawlessly. Retroid Pocket 5: 2D and light 3D run well, heavy 3D runs at 10-30 fps and the device gets hot. The games pages above have numbers per title.
-- DirectX 12 games do not run on the Retroid Pocket 5 (its GPU driver lacks features they need). On the Odin 3, Unreal Engine 5 games need `-dx11` in their launch options and are not yet at a playable frame rate.
+- Heavy 3D games are demanding. Odin 3: modern AAA titles around **25-45 fps**, while indie, 2D, and AA 3D games run great. Retroid Pocket 6: 2D, indie, and older/AA 3D games (*Dark Souls Remastered*, *Sekiro*, *Skyrim SE*, *Prey*, *Hades II*) hit **50-120 fps** at 720p Low, while heavier 3D runs around 30-45 fps. Retroid Pocket 5: 2D and light 3D run well, heavy 3D runs at 10-30 fps and the device gets hot. The games pages above have numbers per title.
+- DirectX 12 Feature Level 12_1 games (*Hades II*, *ELDEN RING*, *The Witcher 3*) work on Odin 3 and RP6 (and *Hades II* runs on RP5), while DirectX 12 Shader Model 6.6 / Unreal Engine 5-only games do not start on RP5/RP6 and need `-dx11` on the Odin 3.
 - Native Linux games cannot run: Valve's ARM64 Steam client has no Linux x86 runtime, so every game goes through Proton (this works fine; it just means the Windows build is what you get).
 - Holodor runs Valve's ARM64 Steam client, which Valve builds for its own hardware (the Steam Frame) and does not support anywhere else. Bugs in the client itself, as opposed to in Holodor, may stay unfixed; Valve closes ARM reports on its tracker as unsupported.
 - Kernel-level anti-cheat (EAC, BattlEye) doesn't work. This is an ARM-wide problem that Valve is still figuring out.
@@ -77,7 +80,7 @@ I found s.salmon on /r/pixelart. It was a great experience working with them! Th
 
 ## Installation
 
-Read the guide for your device: **[AYN Odin 3](INSTALL-odin3.md)** or **[Retroid Pocket 5](INSTALL-rp5.md)**.
+Read the guide for your device: **[AYN Odin 3](INSTALL-odin3.md)**, **[Retroid Pocket 6](INSTALL-rp6.md)**, or **[Retroid Pocket 5](INSTALL-rp5.md)**.
 
 **TL;DR:** Write the image to an SD card. From Android, run the two scripts on the card: one backs up your stock bootloader (keep that backup!), the other installs the Holodor boot menu. Boot from the SD card to try Holodor. If you like it, run the Holodor Installer app in desktop mode, and this will deploy Holodor to internal storage alongside Android. The guide also covers going back to stock.
 
@@ -99,7 +102,7 @@ The repo is the build system (forked from `pocknix-os`). Run `make kernel`, `mak
 This project stands on the shoulders of giants. Thanks to:
 
 - **[ROCKNIX](https://github.com/ROCKNIX)**: The SM8750, SM8550, and SM8250 kernel bring-up, device trees, bootloader foundations, and the gamescope rotation patches.
-- **[OpenHandheldCollective/OpenABL](https://github.com/OpenHandheldCollective/OpenABL)**: The graphical Qualcomm ABL bootloader (GPL-3.0-or-later). Holodor's modified `OpenABL v1.1` fork (adding QUPv3 GENI UART gamepad navigation, Retroid Pocket Nova support, Volume-Down Fastboot escape hatch, and `devinfo` settings sync) is published at **[transentient/OpenABL](https://github.com/transentient/OpenABL)** as well as in [`scripts/holodor-openabl-v1.1.patch`](scripts/holodor-openabl-v1.1.patch) and [`scripts/build-openabl.sh`](scripts/build-openabl.sh). The 1-tap `BootHolodor.apk` reboot-to-Linux launcher is built from source by [`scripts/build-boot-holodor-apk.py`](scripts/build-boot-holodor-apk.py).
+- **[OpenHandheldCollective/OpenABL](https://github.com/OpenHandheldCollective/OpenABL)**: The graphical Qualcomm ABL bootloader (GPL-3.0-or-later). Holodor's modified `OpenABL v1.1` fork (adding SM8250/SM8550 hardware TE-synced double-buffered rendering, 100 Hz QUPv3 GENI UART gamepad navigation, Retroid Pocket 6 & Retroid Pocket Nova support, Volume-Down Fastboot escape hatch, and `devinfo` settings sync) is published at **[transentient/OpenABL](https://github.com/transentient/OpenABL)** as well as in [`scripts/holodor-openabl-v1.1.patch`](scripts/holodor-openabl-v1.1.patch) and [`scripts/build-openabl.sh`](scripts/build-openabl.sh). The 1-tap `BootHolodor.apk` reboot-to-Linux launcher is built from source by [`scripts/build-boot-holodor-apk.py`](scripts/build-boot-holodor-apk.py).
 - **[Valve](https://store.steampowered.com) & [Collabora](https://www.collabora.com)**: For Holo Core itself.
 - **[ArmadaOS](https://github.com/armada-os)**: The original Odin SteamOS pioneers. We use their haptics work, suspend fixes, and fan curve editor.
 - **[batocera.pocket](https://github.com/darkplace/batocera.pocket)** (lukemotion/suckbluefrog): The stick-LED driver and Wi-Fi fixes.
@@ -114,4 +117,4 @@ This project stands on the shoulders of giants. Thanks to:
 
 GPL-2.0 (see [LICENSE](LICENSE)); OpenABL bootloader components (`abl_signed-SM8250.elf`, `abl_signed-SM8550.elf`, `abl_signed-SM8750.elf`) are GPL-3.0-or-later (see [LICENSE.GPL3](LICENSE.GPL3), [`scripts/holodor-openabl-v1.1.patch`](scripts/holodor-openabl-v1.1.patch), and [transentient/OpenABL](https://github.com/transentient/OpenABL); both `LICENSE.GPL3` and `holodor-openabl-v1.1.patch` are also bundled alongside the binaries in `/flash/holodor_abl/` on every SD image). Boot art, `OpenABL` wordmark, and app icon by **ssalmon** (CC-BY 4.0).
 
-*Disclaimer: Not affiliated with Valve or AYN. Steam is Valve's trademark. Installing to internal storage will factory-reset your Android partition. Flash at your own risk.*
+*Disclaimer: Not affiliated with Valve, AYN, or Retroid. Steam is Valve's trademark. Installing to internal storage will factory-reset your Android partition. Flash at your own risk.*

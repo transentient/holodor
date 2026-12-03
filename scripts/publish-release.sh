@@ -6,7 +6,7 @@
 #
 # Usage:
 #   scripts/publish-release.sh <device> <build> [notes.md]
-#     <device>   odin3 | rp5 (scripts/devices.sh)
+#     <device>   odin3 | rp6 | rp5 (scripts/devices.sh)
 #     <build>    e.g. 20260927d  (tag release-<device>-<build>, or release-<build> for the Odin 3's
 #                early releases; image holodor-<device>-<build>-seedless.img.zst)
 #     notes.md   release body; the download block is prepended automatically. Default:

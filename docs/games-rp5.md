@@ -1,6 +1,6 @@
 # Games tested on the Retroid Pocket 5
 
-Measured on Holodor with the frame-timing tools in `tools/rp5-bench`. Starting with `pocknix-steam` 0.1.0-61, **Holodor automatically seeds `1280x720` and a Low quality preset on first launch** for demanding 3D engines (Unreal 4/5, Unity, Creation Engine, CryEngine V, FromSoftware) while leaving 2D games at native `1920x1080`. Both the `1920x1080` default preset and the `1280x720` Low preset are shown below where measured (`balanced` / `performance` power profiles). Frame rates listed below are averages over 30 to 60 seconds in the named scene. All games run through Proton (`proton-cachyos-dxvk2` ARM64). Kernel `7.1.2-64`, Mesa `26.3.0-devel-12`.
+Measured on Holodor with the frame-timing tools in `tools/rp5-bench`. Starting with `pocknix-steam` 0.1.0-61, **Holodor automatically seeds `1280x720` and a Low quality preset on first launch** for demanding 3D engines (Unreal 4/5, Unity, Creation Engine, CryEngine V, FromSoftware) while leaving 2D games at native `1920x1080`. Both the `1920x1080` default preset and the `1280x720` Low preset are shown below where measured (`balanced` / `performance` power profiles). Frame rates listed below are averages over 30 to 60 seconds in the named scene. All games run through Proton (`proton-cachyos-dxvk2` ARM64). Kernel `7.1.2-64`, Mesa `26.3.0-devel-12`. Comparison numbers for the AYN Odin 3 (`sm8750`) and Retroid Pocket 6 (`sm8550`) are in [games-odin3.md](games-odin3.md) and [games-rp6.md](games-rp6.md).
 
 | Game | Engine / API | Scene | fps | Notes |
 |---|---|---|---|---|

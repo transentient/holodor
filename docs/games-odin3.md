@@ -2,7 +2,7 @@
 
 Measured on Holodor with the frame-timing tools in `tools/rp5-bench` (they work on both devices). Starting with `pocknix-steam` 0.1.0-61, **Holodor automatically seeds `1280x720` and a Low quality preset on first launch** for demanding 3D engines (Unreal 4/5, Unity, REDengine, Creation Engine, CryEngine V, id Tech 7, FromSoftware, Northlight, PlatinumGames, Hello Games) while leaving 2D games at native `1920x1080`. Both the `1920x1080` default preset and the `1280x720` Low preset are shown below where measured (`balanced` / `performance` power profiles). "fps" is the average over 30 to 60 seconds of active 3D gameplay in the named scene. All games ran through Proton (`proton-cachyos` ARM64). Kernel `7.1.3-47`, Mesa `26.3.0-devel-12`.
 
-The Odin 3's screen is 120 Hz. By default, Holodor runs games at 60 Hz (`POCKNIX_GAMESCOPE_REFRESH_DEFAULT_LOWEST=1`) for even frame pacing and battery life; toggle "120 Hz Screen" in Pocknix Control for lightweight games you want to run at 120 fps. The Retroid Pocket 5 numbers are in [games-rp5.md](games-rp5.md); the same scene was used wherever possible.
+The Odin 3's screen is 120 Hz. By default, Holodor runs games at 60 Hz (`POCKNIX_GAMESCOPE_REFRESH_DEFAULT_LOWEST=1`) for even frame pacing and battery life; toggle "120 Hz Screen" in Holodor Control for lightweight games you want to run at 120 fps. Retroid Pocket 6 and Retroid Pocket 5 numbers are in [games-rp6.md](games-rp6.md) and [games-rp5.md](games-rp5.md); the same scene was used wherever possible.
 
 | Game | Engine / API | Scene | fps | Notes |
 |---|---|---|---|---|
