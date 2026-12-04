@@ -128,5 +128,5 @@ If you already flashed OpenABL or ROCKNIX ABL on your RP6:
 
 1. Switch to Desktop Mode and open **Konsole**.
 2. Set a password for the `deck` user with `passwd`.
-3. Run `sudo systemctl enable --now sshd`.
+3. Run `systemctl enable --now sshd`.
 4. Connect from your PC with `ssh deck@<rp6-ip-address>`.

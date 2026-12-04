@@ -1,6 +1,6 @@
 # Games tested on the Retroid Pocket 6
 
- Holodor on the **Retroid Pocket 6** runs on Qualcomm's **Snapdragon 8 Gen 2 (`QCS8550` / `sm8550`)** — 1× Cortex-X3 @ 3.19 GHz + 4× Cortex-A715/A710 @ 2.80 GHz + 3× Cortex-A510 @ 2.02 GHz, **Adreno 740 GPU**, 8 GB / 12 GB LPDDR5x RAM, and a **5.5" 1920×1080 120 Hz AMOLED (`vtdr6130`)** display.
+Holodor on the **Retroid Pocket 6** runs on Qualcomm's **Snapdragon 8 Gen 2 (`QCS8550` / `sm8550`)** — 1× Cortex-X3 @ 3.19 GHz + 4× Cortex-A715/A710 @ 2.80 GHz + 3× Cortex-A510 @ 2.02 GHz, **Adreno 740 GPU**, 8 GB / 12 GB LPDDR5x RAM, and a **5.5" 1920×1080 120 Hz AMOLED (`vtdr6130`)** display.
 
 By default, Holodor caps frame pacing at **60 fps** for battery life and consistent frame times, and automatically seeds **`1280x720` with a Low quality preset** on first launch for demanding 3D engines (preserving any changes you make afterward). Toggle **"120 Hz Screen"** in **Quick Access > Decky > Holodor Control** (`POCKNIX_PANEL_MAX_REFRESH=120`) whenever you want up to 120 fps in lighter titles.
 
